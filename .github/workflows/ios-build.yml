@@ -35,6 +35,10 @@ jobs:
           SIM_INFO=$(python3 - <<'PY'
           import json, re, subprocess, sys
 
+          sdk_raw = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"]).decode().strip()
+          sdk_parts = [int(p) for p in sdk_raw.split(".")[:2]]
+          sdk_tuple = (sdk_parts[0], sdk_parts[1] if len(sdk_parts) > 1 else 0)
+
           raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
           data = json.loads(raw)
           candidates = []
@@ -54,18 +58,20 @@ jobs:
           if not candidates:
               sys.exit("Error: No available iOS 17+ iPhone simulator found on runner.")
 
-          candidates.sort(reverse=True)
-          major, minor, _, name, udid = candidates[0]
-          print(f"{udid}|{name}|iOS {major}.{minor}")
+          compatible = [c for c in candidates if (c[0], c[1]) <= sdk_tuple]
+          chosen = max(compatible) if compatible else min(candidates)
+          major, minor, _, name, udid = chosen
+          print(f"{udid}|{name}|iOS {major}.{minor} (SDK {sdk_raw})")
           PY
           )
           SIM_UDID="${SIM_INFO%%|*}"
-          echo "Using Simulator: ${SIM_INFO}"
+          SIM_ARCH="$(uname -m)"
+          echo "Using Simulator: ${SIM_INFO} [${SIM_ARCH}]"
           xcrun simctl boot "${SIM_UDID}" || true
           xcodebuild test \
             -project ios/Nyxium.xcodeproj \
             -scheme Nyxium \
-            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -destination "platform=iOS Simulator,arch=${SIM_ARCH},id=${SIM_UDID}" \
             -derivedDataPath build/ios-sim-derived \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \

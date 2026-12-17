@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import os
 import OSLog
 import SwiftUI
 import UIKit

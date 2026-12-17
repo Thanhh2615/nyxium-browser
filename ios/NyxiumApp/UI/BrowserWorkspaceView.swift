@@ -741,6 +741,15 @@ struct BrowserWorkspaceView: View {
         NyxiumHaptics.impact(.light)
         coordinator.navigateActiveTab(input: trimmed)
     }
+
+    private func convertAction(_ action: PageToolsSheet.PageToolsDismissAction) -> PendingPostSheetAction {
+        switch action {
+        case .roster: return .roster
+        case .editProfile(let p): return .editProfile(p)
+        case .reader(let a): return .reader(a)
+        case .quickBurn: return .quickBurn
+        }
+    }
 }
 
 /// Calm Editorial native Start Page rendered inside Nyxium for new/start tabs.
@@ -1311,20 +1320,6 @@ private struct PageToolsSheet: View {
                 coordinator.showToast(error.localizedDescription, isError: true)
             }
             dismiss()
-        }
-    }
-}
-
-/// Native UIKit bridge wiring `PageToolsSheet` dismiss callback action cleanly.
-private typealias PageToolsDismissAction = PageToolsSheet.PageToolsDismissAction
-
-private extension BrowserWorkspaceView {
-    func convertAction(_ action: PageToolsSheet.PageToolsDismissAction) -> PendingPostSheetAction {
-        switch action {
-        case .roster: return .roster
-        case .editProfile(let p): return .editProfile(p)
-        case .reader(let a): return .reader(a)
-        case .quickBurn: return .quickBurn
         }
     }
 }

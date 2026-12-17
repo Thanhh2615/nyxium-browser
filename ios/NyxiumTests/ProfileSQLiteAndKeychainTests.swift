@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Security
 import SQLite3
 import XCTest
 @testable import Nyxium

@@ -205,3 +205,48 @@ test("CI declares .semgrepignore build/node_modules exclusion while retaining te
     ".semgrepignore must not ignore tests/"
   );
 });
+
+test("iOS Swift 6 access control, explicit framework imports, and Xcode SDK-matched Simulator selection hold", () => {
+  const workspaceView = fs.readFileSync(
+    path.join(REPO_ROOT, "ios", "NyxiumApp", "UI", "BrowserWorkspaceView.swift"),
+    "utf8"
+  );
+  const keychainTests = fs.readFileSync(
+    path.join(REPO_ROOT, "ios", "NyxiumTests", "ProfileSQLiteAndKeychainTests.swift"),
+    "utf8"
+  );
+  const coordinator = fs.readFileSync(
+    path.join(REPO_ROOT, "ios", "NyxiumApp", "Browser", "ProfileSessionCoordinator.swift"),
+    "utf8"
+  );
+  const iosWorkflow = fs.readFileSync(
+    path.join(REPO_ROOT, ".github", "workflows", "ios-build.yml"),
+    "utf8"
+  );
+
+  assert.equal(
+    /\bprivate\s+extension\s+BrowserWorkspaceView\b/.test(workspaceView),
+    false,
+    "convertAction returning private PendingPostSheetAction must live inside struct BrowserWorkspaceView, not a separate private extension"
+  );
+  assert.match(
+    workspaceView,
+    /^\s*private\s+func\s+convertAction\s*\(/m,
+    "Expected private func convertAction inside BrowserWorkspaceView"
+  );
+  assert.match(
+    keychainTests,
+    /^import Security\b/m,
+    "ProfileSQLiteAndKeychainTests uses Security constants and must import Security explicitly"
+  );
+  assert.match(
+    coordinator,
+    /^import os\b/m,
+    "ProfileSessionCoordinator uses OSAllocatedUnfairLock and must import os explicitly"
+  );
+  assert.match(
+    iosWorkflow,
+    /["']xcrun["'],\s*["']--sdk["'],\s*["']iphonesimulator["'],\s*["']--show-sdk-version["']/,
+    "ios-build.yml must cap Simulator version to active Xcode SDK"
+  );
+});
