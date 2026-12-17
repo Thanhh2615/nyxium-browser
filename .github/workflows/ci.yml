@@ -12,7 +12,9 @@ jobs:
   build-and-test-windows:
     name: C++20 MSVC, Bun Suite, Typecheck, Node Contracts & Desktop Manager
     runs-on: windows-latest
-    shell: powershell
+    defaults:
+      run:
+        shell: powershell
 
     steps:
       - name: Checkout repository
