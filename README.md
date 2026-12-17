@@ -141,7 +141,7 @@ flowchart TB
 - **Bun** (`>= 1.1` for `bun install`, `bun test`, `bun:sqlite`, and `bunx tsc`)
 - **Node.js** (`>= 20` for ES module contract verification via `node --test`)
 - **CMake** (`>= 3.20`, optional alternative build entrypoint via `CMakeLists.txt`)
-- **Chromium / Nyxium Desktop Engine Binary:** This repository builds `engine/nyxium_core/` and `NyxiumManager.exe`, while browser profile launches expect a Chromium-compatible executable configured via `NYXIUM_BROWSER_EXE` or `..\nyxium-desktop\nyxium.exe`. Download prebuilt `NyxiumManager.exe` from [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.0.0) or build locally below.
+- **Chromium / Nyxium Desktop Engine Binary:** This repository builds `engine/nyxium_core/` and `NyxiumManager.exe`. When launching browser profiles, Nyxium resolves `NYXIUM_BROWSER_EXE` first, then `..\nyxium-desktop\nyxium.exe`, and automatically falls back to an installed Chromium-compatible browser (Google Chrome, Chromium, Brave, or Microsoft Edge) if `nyxium.exe` is not present. Download prebuilt `NyxiumManager.exe` from [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.0.0) or build locally below.
 
 ### Run Verification & Launch
 
@@ -174,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build_desktop_manager.ps1 -Desk
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `NYXIUM_BROWSER_EXE` | `..\nyxium-desktop\nyxium.exe` | Overrides path to the desktop browser executable spawned per profile. |
+| `NYXIUM_BROWSER_EXE` | `..\nyxium-desktop\nyxium.exe` (auto-fallback: Chrome/Chromium/Brave/Edge) | Overrides path to the desktop browser executable spawned per profile. |
 | `NYXIUM_UI_PORT` | `43180` | Port for Control Center HTTP server (`127.0.0.1`). |
 | `NYXIUM_REPO_ROOT` | Auto-detected | Overrides repository root path used by `NyxiumManager.exe`. |
 | `NYXIUM_BUN_PATH` | `~/.bun/bin/bun.exe` or `PATH` | Explicit path to `bun.exe` for `NyxiumManager.exe` sidecar startup. |

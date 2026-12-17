@@ -110,7 +110,7 @@ npm run ui
 powershell -ExecutionPolicy Bypass -File scripts/build_desktop_manager.ps1 -DesktopOutDir .\dist\nyxium-manager
 ```
 
-Hoặc tải bản dựng sẵn `NyxiumManager-win-x64-v1.0.0.zip` tại [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.0.0). *(Lưu ý: Mở từng hồ sơ trình duyệt cần tệp thực thi nhân Chromium tương thích trỏ qua biến môi trường `NYXIUM_BROWSER_EXE` hoặc đặt tại `..\nyxium-desktop\nyxium.exe`.)*
+Hoặc tải bản dựng sẵn `NyxiumManager-win-x64-v1.0.0.zip` tại [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.0.0). *(Lưu ý: Khi mở hồ sơ, Nyxium ưu tiên biến môi trường `NYXIUM_BROWSER_EXE`, kế đến `..\nyxium-desktop\nyxium.exe`, và tự động dự phòng sang trình duyệt nhân Chromium đã cài sẵn như Google Chrome / Chromium / Brave / Microsoft Edge nếu chưa có `nyxium.exe`.)*
 
 ---
 

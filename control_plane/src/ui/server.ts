@@ -120,12 +120,11 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
   });
   const templateStore = new TemplateAndScriptStore(store);
-  const envBrowserExe = process.env.NYXIUM_BROWSER_EXE?.trim();
   const orchestrator = new NyxiumProcessOrchestrator({
     store,
     templateStore,
     userDataRoot,
-    browserExecutablePath: opts.browserExecutablePath ?? (envBrowserExe || undefined),
+    browserExecutablePath: opts.browserExecutablePath,
     allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
     dnsLookup: opts.dnsLookup,
     dohFetchImpl: opts.dohFetchImpl,

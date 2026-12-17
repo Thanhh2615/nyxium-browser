@@ -7,7 +7,10 @@ import path from "node:path";
 import { createNyxiumProfilePreset } from "../../control_plane/src/fingerprint/presets";
 import { startProxyRelay } from "../../control_plane/src/network/proxy_relay";
 import { buildNyxiumLaunchSpec } from "../../control_plane/src/runtime/launcher";
-import { NyxiumProcessOrchestrator } from "../../control_plane/src/runtime/process_orchestrator";
+import {
+  NyxiumProcessOrchestrator,
+  resolveDefaultBrowserExecutablePath,
+} from "../../control_plane/src/runtime/process_orchestrator";
 import { ProfileStore } from "../../control_plane/src/runtime/profile_store";
 import {
   buildRuntimeConfigMap,
@@ -180,5 +183,227 @@ describe("Nyxium Bot-Check Prevention & Runtime Fingerprint Bridge", () => {
       });
     });
     expect(reply).toContain("ECHO:PING-ALIVE");
+  });
+
+  test("resolveDefaultBrowserExecutablePath prioritizes NYXIUM_BROWSER_EXE, bundled nyxium binary, then installed Chromium-compatible fallbacks across OSes", () => {
+    const winBundled = "C:\\NyxiumDesktop\\nyxium.exe";
+    const winChrome = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+    const winChromium = "C:\\Users\\Test\\AppData\\Local\\Chromium\\Application\\chrome.exe";
+    const winBrave = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe";
+    const winEdge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const winEnv = {
+      ProgramFiles: "C:\\Program Files",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+      LOCALAPPDATA: "C:\\Users\\Test\\AppData\\Local",
+    };
+
+    // 1. Explicit NYXIUM_BROWSER_EXE always wins verbatim (fail-closed even when bundled/Chrome exist)
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: { ...winEnv, NYXIUM_BROWSER_EXE: "  D:\\Custom\\my-browser.exe  " },
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: (p) => p === winBundled || p === winChrome,
+      })
+    ).toBe("D:\\Custom\\my-browser.exe");
+
+    // 2. Bundled nyxium.exe wins over system Chrome when present
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: winEnv,
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: (p) => p === winBundled || p === winChrome,
+      })
+    ).toBe(winBundled);
+
+    // 3. Falls back to installed Google Chrome, Chromium, Brave, then Edge in priority order
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: { ...winEnv, NYXIUM_BROWSER_EXE: "   " },
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: (p) => p === winChrome || p === winEdge,
+      })
+    ).toBe(winChrome);
+
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: winEnv,
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: (p) => p === winChromium || p === winBrave || p === winEdge,
+      })
+    ).toBe(winChromium);
+
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: winEnv,
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: (p) => p === winBrave || p === winEdge,
+      })
+    ).toBe(winBrave);
+
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: winEnv,
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: (p) => p === winEdge,
+      })
+    ).toBe(winEdge);
+
+    // 4. Ignores unsafe UNC/relative Windows env directories during fallback probing
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: {
+          ProgramFiles: "\\\\attacker\\share",
+          "ProgramFiles(x86)": "relative\\dir",
+          LOCALAPPDATA: "\\\\evil\\local",
+        },
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: (p) => p.startsWith("\\\\") || p.startsWith("relative"),
+      })
+    ).toBe(winBundled);
+
+    // 5. macOS and Linux (including /snap/bin/chromium) fallbacks + case-sensitive POSIX env
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: { NYXIUM_BROWSER_EXE: "", nyxium_browser_exe: "/tmp/lowercase-ignored" },
+        platform: "darwin",
+        bundledExecutablePath: "/opt/nyxium-desktop/nyxium",
+        isExecutableFile: (p) => p === "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      })
+    ).toBe("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: {},
+        platform: "linux",
+        bundledExecutablePath: "/opt/nyxium-desktop/nyxium",
+        isExecutableFile: (p) => p === "/snap/bin/chromium",
+      })
+    ).toBe("/snap/bin/chromium");
+
+    // 6. Real filesystem check skips a directory placed at bundledExecutablePath
+    if (process.platform === "win32") {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-dir-skip-"));
+      cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+      const fakeExe = path.win32.join(tmpDir, "Google", "Chrome", "Application", "chrome.exe");
+      fs.mkdirSync(path.dirname(fakeExe), { recursive: true });
+      fs.writeFileSync(fakeExe, "stub", "utf8");
+      expect(
+        resolveDefaultBrowserExecutablePath({
+          env: { ProgramFiles: tmpDir, "ProgramFiles(x86)": tmpDir, LOCALAPPDATA: tmpDir },
+          platform: "win32",
+          bundledExecutablePath: tmpDir,
+        })
+      ).toBe(fakeExe);
+    }
+
+    // 7. Returns canonical bundled path when no browser binary exists anywhere
+    expect(
+      resolveDefaultBrowserExecutablePath({
+        env: winEnv,
+        platform: "win32",
+        bundledExecutablePath: winBundled,
+        isExecutableFile: () => false,
+      })
+    ).toBe(winBundled);
+  });
+
+  test("NyxiumProcessOrchestrator enforces path hardening, fail-closed explicit overrides, and dynamic default resolution", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-exe-resolve-"));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const profile = createNyxiumProfilePreset({
+      id: "exe_resolve_01",
+      name: "Exe Resolve Test",
+      os: "windows",
+      countryCode: "US",
+    });
+    const store = new ProfileStore(path.join(tmpDir, "store.sqlite"));
+    cleanups.push(() => store.close());
+    store.upsertProfile(profile, "create");
+
+    // Unsafe / blank / UNC / relative explicit browserExecutablePath must fail closed in constructor
+    for (const badPath of ["", "   ", "relative/nyxium.exe", "\\\\attacker\\share\\nyxium.exe"]) {
+      expect(
+        () =>
+          new NyxiumProcessOrchestrator({
+            store,
+            userDataRoot: path.join(tmpDir, "profiles-bad"),
+            browserExecutablePath: badPath,
+          })
+      ).toThrow("Unsafe or non-absolute browser executable path");
+    }
+
+    // Directory path and missing explicit file must fail closed with actionable guidance
+    const dirOrch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot: path.join(tmpDir, "profiles-dir"),
+      browserExecutablePath: tmpDir,
+    });
+    cleanups.push(() => dirOrch.stopAll());
+    await expect(dirOrch.launchProfile(profile.id)).rejects.toThrow(
+      `Browser executable not found at: ${tmpDir}. Set NYXIUM_BROWSER_EXE or install Google Chrome / Chromium / Edge.`
+    );
+
+    const missingExe = path.join(tmpDir, "does-not-exist.exe");
+    const missingOrch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot: path.join(tmpDir, "profiles-missing"),
+      browserExecutablePath: missingExe,
+    });
+    cleanups.push(() => missingOrch.stopAll());
+    await expect(missingOrch.launchProfile(profile.id)).rejects.toThrow(
+      `Browser executable not found at: ${missingExe}. Set NYXIUM_BROWSER_EXE or install Google Chrome / Chromium / Edge.`
+    );
+
+    // Explicit browserExecutablePath beats NYXIUM_BROWSER_EXE, while omitted option resolves dynamically
+    const prevEnvExe = process.env.NYXIUM_BROWSER_EXE;
+    cleanups.push(() => {
+      if (prevEnvExe === undefined) {
+        delete process.env.NYXIUM_BROWSER_EXE;
+      } else {
+        process.env.NYXIUM_BROWSER_EXE = prevEnvExe;
+      }
+    });
+
+    const explicitFile = path.join(tmpDir, "explicit-nyxium.exe");
+    const envFile = path.join(tmpDir, "env-nyxium.exe");
+    process.env.NYXIUM_BROWSER_EXE = envFile;
+
+    const explicitSpawned: string[] = [];
+    const explicitOrch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot: path.join(tmpDir, "profiles-explicit"),
+      browserExecutablePath: explicitFile,
+      spawnBrowser: async (exe) => {
+        explicitSpawned.push(exe);
+        return { pid: 55998, stop: async () => undefined };
+      },
+    });
+    cleanups.push(() => explicitOrch.stopAll());
+    await explicitOrch.launchProfile(profile.id);
+    expect(explicitSpawned).toEqual([explicitFile]);
+
+    const dynSpawned: string[] = [];
+    const dynOrch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot: path.join(tmpDir, "profiles-dyn"),
+      spawnBrowser: async (exe) => {
+        dynSpawned.push(exe);
+        return { pid: 55999, stop: async () => undefined };
+      },
+    });
+    cleanups.push(() => dynOrch.stopAll());
+
+    const dynamicFakeExe = path.join(tmpDir, "late-added-nyxium.exe");
+    process.env.NYXIUM_BROWSER_EXE = dynamicFakeExe;
+    await dynOrch.launchProfile(profile.id);
+    expect(dynSpawned).toEqual([dynamicFakeExe]);
   });
 });

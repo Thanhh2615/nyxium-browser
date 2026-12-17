@@ -52,6 +52,9 @@ declare module "node:path" {
     dirname(p: string): string;
     relative(from: string, to: string): string;
     isAbsolute(p: string): boolean;
+    win32: {
+      join(...paths: string[]): string;
+    };
   };
   export default path;
 }
@@ -59,6 +62,8 @@ declare module "node:path" {
 declare module "node:fs" {
   const fs: {
     existsSync(p: string): boolean;
+    statSync(p: string): { isFile(): boolean };
+    accessSync(p: string, mode?: number): void;
     mkdirSync(p: string, opts?: { recursive?: boolean }): string | undefined;
     mkdtempSync(prefix: string): string;
     rmSync(p: string, opts?: { recursive?: boolean; force?: boolean }): void;
@@ -314,10 +319,10 @@ declare module "bun:test" {
     toBeLessThan(expected: number): void;
     toContain(expected: unknown): void;
     toMatch(pattern: RegExp | string): void;
-    toThrow(): void;
+    toThrow(expected?: string | RegExp): void;
     not: Expectation<T>;
     rejects: {
-      toThrow(): Promise<void>;
+      toThrow(expected?: string | RegExp): Promise<void>;
     };
   }
   export function expect<T>(actual: T): Expectation<T>;

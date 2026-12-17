@@ -593,7 +593,7 @@ Google reCAPTCHA (`google.com/sorry/index`), Cloudflare Turnstile và các hệ 
 | Không đồng bộ được cửa sổ (`Synchronizer`) | Hồ sơ Leader hoặc Follower chưa được khởi chạy, hoặc bạn chọn trùng Leader vào danh sách Follower | Bấm **`Mở`** các hồ sơ cần đồng bộ trước khi nhấn **`Bắt đầu đồng bộ`**, đảm bảo danh sách Follower không chứa Leader. |
 | Không mở được trang bị nhà mạng chặn dù đã bật DoH | Nhà mạng chặn kết hợp DPI lọc gói SNI | Bật thêm nút **`SNI`** bên cạnh nút DoH trên cột `Vượt chặn ISP` (ở chế độ `Direct`). |
 | Kiểm tra Proxy báo lỗi `SSRF` / `HTTP 403 Forbidden` | Proxy trỏ về IP nội bộ (`127.0.0.1`, `192.168.x.x`, `10.x.x.x`, `169.254.x.x`, `::1`) hoặc domain phân giải về dải IP riêng tư | Chỉ sử dụng Proxy có IP công cộng hợp lệ. |
-| Bấm `Mở` nhưng hồ sơ không khởi động hoặc báo thiếu tệp thực thi | Chưa có `nyxium.exe` tại thư mục `..\nyxium-desktop\` hoặc trình duyệt cũ đang giữ khóa tệp | Đóng các tiến trình trình duyệt cũ và chạy lại `NyxiumManager.exe`. |
+| Bấm `Mở` nhưng hồ sơ không khởi động hoặc báo thiếu tệp thực thi | Chưa có `nyxium.exe` tại `..\nyxium-desktop\`, biến `NYXIUM_BROWSER_EXE` trỏ sai đường dẫn hoặc máy chưa cài trình duyệt nhân Chromium dự phòng (Chrome / Chromium / Brave / Edge) | Cài Google Chrome / Edge / Chromium hoặc đặt `nyxium.exe` vào `..\nyxium-desktop\` (hệ thống tự nhận ngay ở lần bấm `Mở` tiếp theo). Nếu mới sửa biến môi trường Windows `NYXIUM_BROWSER_EXE`, hãy khởi động lại `NyxiumManager.exe`. |
 
 <a id="sec-11-2"></a>
 ### 11.2 Danh mục tài liệu kỹ thuật chuyên sâu

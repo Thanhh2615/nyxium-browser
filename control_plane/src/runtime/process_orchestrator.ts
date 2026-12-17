@@ -91,13 +91,202 @@ interface InternalSession {
   stopBrowser: () => Promise<void>;
 }
 
-function resolveDefaultBrowserExecutablePath(): string {
-  const fromEnv = process.env.NYXIUM_BROWSER_EXE?.trim();
-  if (fromEnv && fromEnv.length > 0) {
+export interface BrowserExecutableResolverOptions {
+  env?: Record<string, string | undefined> | undefined;
+  platform?: string | undefined;
+  bundledExecutablePath?: string | undefined;
+  isExecutableFile?: ((candidatePath: string) => boolean) | undefined;
+}
+
+const POSIX_X_OK = 1;
+
+function isSafeAbsolutePath(rawPath: string, platform: string): boolean {
+  const trimmed = rawPath.trim();
+  if (
+    trimmed.length === 0 ||
+    /[\x00-\x1f\x7f]/.test(trimmed) ||
+    trimmed.startsWith("\\\\") ||
+    trimmed.startsWith("//")
+  ) {
+    return false;
+  }
+  if (platform === "win32") {
+    return /^[A-Za-z]:[\\/]/.test(trimmed);
+  }
+  return trimmed.startsWith("/");
+}
+
+function validateSafeBrowserExecutablePath(rawPath: string, platform: string): string {
+  const trimmed = rawPath.trim();
+  if (!isSafeAbsolutePath(trimmed, platform)) {
+    throw new Error(`Unsafe or non-absolute browser executable path: ${rawPath}`);
+  }
+  return trimmed;
+}
+
+function isExistingExecutableFile(candidatePath: string, platform: string): boolean {
+  if (!isSafeAbsolutePath(candidatePath, platform)) {
+    return false;
+  }
+  try {
+    if (!fs.statSync(candidatePath).isFile()) {
+      return false;
+    }
+    if (platform !== "win32") {
+      fs.accessSync(candidatePath, POSIX_X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readEnvValue(
+  env: Record<string, string | undefined>,
+  targetKey: string,
+  platform: string
+): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(env, targetKey)) {
+    const direct = env[targetKey];
+    return typeof direct === "string" && direct.trim().length > 0 ? direct.trim() : undefined;
+  }
+  if (platform !== "win32") {
+    return undefined;
+  }
+  const upper = targetKey.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === upper) {
+      return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+    }
+  }
+  return undefined;
+}
+
+function readSafeWindowsEnvDir(
+  env: Record<string, string | undefined>,
+  key: string,
+  fallback?: string
+): string | undefined {
+  const raw = readEnvValue(env, key, "win32");
+  if (raw && isSafeAbsolutePath(raw, "win32")) {
+    return raw;
+  }
+  return fallback;
+}
+
+function getSystemBrowserCandidates(
+  platform: string,
+  env: Record<string, string | undefined>
+): string[] {
+  if (platform === "win32") {
+    const programFiles = readSafeWindowsEnvDir(env, "ProgramFiles", "C:\\Program Files");
+    const programFilesX86 = readSafeWindowsEnvDir(
+      env,
+      "ProgramFiles(x86)",
+      "C:\\Program Files (x86)"
+    );
+    const localAppData = readSafeWindowsEnvDir(env, "LOCALAPPDATA");
+    const candidates: string[] = [];
+    if (programFiles) {
+      candidates.push(path.win32.join(programFiles, "Google", "Chrome", "Application", "chrome.exe"));
+    }
+    if (programFilesX86) {
+      candidates.push(
+        path.win32.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe")
+      );
+    }
+    if (localAppData) {
+      candidates.push(
+        path.win32.join(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
+        path.win32.join(localAppData, "Chromium", "Application", "chrome.exe")
+      );
+    }
+    if (programFiles) {
+      candidates.push(
+        path.win32.join(programFiles, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+      );
+    }
+    if (programFilesX86) {
+      candidates.push(
+        path.win32.join(
+          programFilesX86,
+          "BraveSoftware",
+          "Brave-Browser",
+          "Application",
+          "brave.exe"
+        )
+      );
+    }
+    if (localAppData) {
+      candidates.push(
+        path.win32.join(localAppData, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+      );
+    }
+    if (programFilesX86) {
+      candidates.push(
+        path.win32.join(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe")
+      );
+    }
+    if (programFiles) {
+      candidates.push(
+        path.win32.join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe")
+      );
+    }
+    return Array.from(new Set(candidates));
+  }
+
+  if (platform === "darwin") {
+    return [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ];
+  }
+
+  return [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/local/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/usr/local/bin/chromium",
+    "/usr/bin/brave-browser",
+    "/usr/bin/microsoft-edge",
+  ];
+}
+
+export function resolveDefaultBrowserExecutablePath(
+  opts: BrowserExecutableResolverOptions = {}
+): string {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform ?? "win32";
+  const checkFile =
+    opts.isExecutableFile ??
+    ((candidatePath: string) => isExistingExecutableFile(candidatePath, platform));
+
+  const fromEnv = readEnvValue(env, "NYXIUM_BROWSER_EXE", platform);
+  if (fromEnv) {
     return fromEnv;
   }
-  const binaryName = process.platform === "win32" ? "nyxium.exe" : "nyxium";
-  return path.resolve(import.meta.dirname, "..", "..", "..", "..", "nyxium-desktop", binaryName);
+
+  const binaryName = platform === "win32" ? "nyxium.exe" : "nyxium";
+  const bundledPath =
+    opts.bundledExecutablePath ??
+    path.resolve(import.meta.dirname, "..", "..", "..", "..", "nyxium-desktop", binaryName);
+
+  if (checkFile(bundledPath)) {
+    return bundledPath;
+  }
+
+  for (const candidate of getSystemBrowserCandidates(platform, env)) {
+    if (checkFile(candidate)) {
+      return candidate;
+    }
+  }
+
+  return bundledPath;
 }
 
 async function defaultSpawnBrowser(
@@ -105,12 +294,16 @@ async function defaultSpawnBrowser(
   args: readonly string[],
   env: Record<string, string>
 ): Promise<SpawnedBrowserHandle> {
-  if (!fs.existsSync(executablePath)) {
-    throw new Error(`Browser executable not found at: ${executablePath}`);
+  const hostPlatform = process.platform ?? "win32";
+  const safeExecutablePath = validateSafeBrowserExecutablePath(executablePath, hostPlatform);
+  if (!isExistingExecutableFile(safeExecutablePath, hostPlatform)) {
+    throw new Error(
+      `Browser executable not found at: ${safeExecutablePath}. Set NYXIUM_BROWSER_EXE or install Google Chrome / Chromium / Edge.`
+    );
   }
-  const proc = childProcess.spawn(executablePath, args, {
+  const proc = childProcess.spawn(safeExecutablePath, args, {
     env,
-    cwd: path.dirname(executablePath),
+    cwd: path.dirname(safeExecutablePath),
     detached: true,
     stdio: "ignore",
     windowsHide: false,
@@ -148,7 +341,7 @@ export class NyxiumProcessOrchestrator {
   private readonly templateStore: TemplateAndScriptStore;
   private readonly admission: LifecycleAdmissionController;
   private readonly userDataRoot: string;
-  private readonly browserExecutablePath: string;
+  private readonly configuredBrowserExecutablePath: string | undefined;
   private readonly ipcPort: number;
   private readonly ipcToken: string;
   private readonly allowPrivateProxyForTesting: boolean;
@@ -163,7 +356,14 @@ export class NyxiumProcessOrchestrator {
     this.templateStore = opts.templateStore ?? new TemplateAndScriptStore(this.store);
     this.admission = opts.admission ?? new LifecycleAdmissionController(8);
     this.userDataRoot = opts.userDataRoot;
-    this.browserExecutablePath = opts.browserExecutablePath ?? resolveDefaultBrowserExecutablePath();
+    if (opts.browserExecutablePath !== undefined) {
+      this.configuredBrowserExecutablePath = validateSafeBrowserExecutablePath(
+        opts.browserExecutablePath,
+        process.platform ?? "win32"
+      );
+    } else {
+      this.configuredBrowserExecutablePath = undefined;
+    }
     this.ipcPort = opts.ipcPort ?? 41234;
     this.ipcToken = opts.ipcToken ?? crypto.randomBytes(24).toString("hex");
     if (this.ipcToken.length < 32) {
@@ -300,7 +500,9 @@ export class NyxiumProcessOrchestrator {
           safeStartUrl,
         ];
 
-        const child = await this.spawnBrowser(this.browserExecutablePath, launchArgs, spec.env);
+        const executablePath =
+          this.configuredBrowserExecutablePath ?? resolveDefaultBrowserExecutablePath();
+        const child = await this.spawnBrowser(executablePath, launchArgs, spec.env);
         const session: InternalSession = {
           profileId,
           pid: child.pid,
