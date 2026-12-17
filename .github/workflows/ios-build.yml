@@ -1,0 +1,120 @@
+name: Nyxium iOS Build & Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-package-ios:
+    name: Build, XCTest & Package iOS (.ipa + .tipa)
+    runs-on: macos-15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install XcodeGen and ldid
+        run: |
+          brew install xcodegen ldid
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode project from ios/project.yml
+        run: |
+          xcodegen generate --spec ios/project.yml
+          test -d ios/Nyxium.xcodeproj
+
+      - name: Run XCTest suite on available iOS 17+ Simulator
+        run: |
+          SIM_INFO=$(python3 - <<'PY'
+          import json, re, subprocess, sys
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+          data = json.loads(raw)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              match = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)", runtime)
+              if not match:
+                  continue
+              major, minor = int(match.group(1)), int(match.group(2))
+              if major < 17:
+                  continue
+              for dev in devices:
+                  name = dev.get("name", "")
+                  if dev.get("isAvailable") and "iPhone" in name:
+                      priority = 2 if "Pro" in name else 1
+                      candidates.append((major, minor, priority, name, dev["udid"]))
+
+          if not candidates:
+              sys.exit("Error: No available iOS 17+ iPhone simulator found on runner.")
+
+          candidates.sort(reverse=True)
+          major, minor, _, name, udid = candidates[0]
+          print(f"{udid}|{name}|iOS {major}.{minor}")
+          PY
+          )
+          SIM_UDID="${SIM_INFO%%|*}"
+          echo "Using Simulator: ${SIM_INFO}"
+          xcrun simctl boot "${SIM_UDID}" || true
+          xcodebuild test \
+            -project ios/Nyxium.xcodeproj \
+            -scheme Nyxium \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath build/ios-sim-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Build unsigned Release Nyxium.app (iphoneos)
+        run: |
+          xcodebuild build \
+            -project ios/Nyxium.xcodeproj \
+            -scheme Nyxium \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ios-release-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          test -d build/ios-release-derived/Build/Products/Release-iphoneos/Nyxium.app
+
+      - name: Package unsigned .ipa and TrollStore fakesigned .tipa
+        run: |
+          APP_PATH="build/ios-release-derived/Build/Products/Release-iphoneos/Nyxium.app"
+          rm -rf build/pkg-ipa build/pkg-tipa dist
+          mkdir -p build/pkg-ipa/Payload build/pkg-tipa/Payload dist
+
+          ditto "${APP_PATH}" build/pkg-ipa/Payload/Nyxium.app
+          rm -rf build/pkg-ipa/Payload/Nyxium.app/_CodeSignature
+          (cd build/pkg-ipa && zip -qr ../../dist/Nyxium-iOS-unsigned.ipa Payload)
+
+          ditto "${APP_PATH}" build/pkg-tipa/Payload/Nyxium.app
+          rm -rf build/pkg-tipa/Payload/Nyxium.app/_CodeSignature
+          EXEC_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' build/pkg-tipa/Payload/Nyxium.app/Info.plist)
+          BINARY_PATH="build/pkg-tipa/Payload/Nyxium.app/${EXEC_NAME}"
+          test -f "${BINARY_PATH}"
+          ldid -Sios/NyxiumApp/Resources/TrollStore.entitlements "${BINARY_PATH}"
+          ldid -e "${BINARY_PATH}" | grep -q "NYXIUM0001.com.nyxium.browser.ios"
+          (cd build/pkg-tipa && zip -qr ../../dist/Nyxium-iOS-TrollStore.tipa Payload)
+
+          ls -lh dist/
+
+      - name: Upload Nyxium-iOS-unsigned.ipa artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Nyxium-iOS-unsigned-ipa
+          path: dist/Nyxium-iOS-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload Nyxium-iOS-TrollStore.tipa artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Nyxium-iOS-TrollStore-tipa
+          path: dist/Nyxium-iOS-TrollStore.tipa
+          if-no-files-found: error

@@ -1,0 +1,47 @@
+name: Nyxium Core, Control Plane & Desktop Host CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test-windows:
+    name: C++20 MSVC, Bun Suite, Typecheck, Node Contracts & Desktop Manager
+    runs-on: windows-latest
+    shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Ensure Bun is available
+        run: |
+          if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
+            powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://bun.sh/install.ps1 | iex"
+            $bunBin = Join-Path $env:USERPROFILE ".bun\bin"
+            Add-Content -Path $env:GITHUB_PATH -Value $bunBin
+          }
+
+      - name: Install TypeScript devDependency
+        run: |
+          bun install
+
+      - name: Run full C++20, Bun, and Node contract suite
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_and_test.ps1
+
+      - name: Run strict TypeScript typecheck
+        run: |
+          bunx tsc --noEmit
+
+      - name: Build NyxiumManager desktop wrapper into temp output
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "nyxium-desktop-ci"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_desktop_manager.ps1 -DesktopOutDir $outDir
+          if (-not (Test-Path (Join-Path $outDir "NyxiumManager.exe"))) {
+            throw "Expected compiled NyxiumManager.exe in $outDir"
+          }
