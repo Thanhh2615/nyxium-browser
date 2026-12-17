@@ -1,0 +1,17 @@
+build/
+out/
+dist/
+node_modules/
+.vs/
+.bun/
+*.exe
+*.dll
+*.obj
+*.lib
+*.pdb
+*.ilk
+*.png
+*.ico
+*.woff2
+*.ipa
+*.tipa

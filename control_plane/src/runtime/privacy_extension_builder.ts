@@ -1,0 +1,251 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import type { NyxiumProfile } from "../config/profile_schema";
+import { TRACKING_QUERY_PARAMS } from "../network/url_sanitizer";
+import type { UserScriptRecord, ZapperRuleRecord } from "./template_and_script_store";
+
+const UTM_PARAMS: readonly string[] = [
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "utm_id",
+  "utm_name",
+  "utm_reader",
+  "utm_referrer",
+  "utm_social",
+  "utm_social-type",
+  "utm_brand",
+  "utm_cid",
+  "utm_pubreferrer",
+  "utm_swu",
+];
+
+const COOKIE_BANNER_CSS =
+  "#onetrust-banner-sdk, .onetrust-pc-dark-filter, #CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay, .qc-cmp2-container, .fc-consent-root, #didomi-host, .cc-window, #cookie-banner, .cookie-banner, [aria-label*=\"cookie\" i][role=\"dialog\"] { display: none !important; visibility: hidden !important; pointer-events: none !important; }";
+
+interface DnrRule {
+  id: number;
+  priority: number;
+  action:
+    | {
+        type: "redirect";
+        redirect: {
+          transform: {
+            queryTransform: {
+              removeParams: string[];
+            };
+          };
+        };
+      }
+    | {
+        type: "upgradeScheme";
+      };
+  condition: {
+    urlFilter: string;
+    excludedRequestDomains?: string[];
+    resourceTypes: string[];
+  };
+}
+
+function buildDnrRules(profile: NyxiumProfile): DnrRule[] {
+  const rules: DnrRule[] = [];
+  if (profile.policy.stripTrackingParams) {
+    const removeParams = Array.from(new Set([...TRACKING_QUERY_PARAMS, ...UTM_PARAMS]));
+    rules.push({
+      id: 1,
+      priority: 1,
+      action: {
+        type: "redirect",
+        redirect: {
+          transform: {
+            queryTransform: {
+              removeParams,
+            },
+          },
+        },
+      },
+      condition: {
+        urlFilter: "*",
+        resourceTypes: ["main_frame", "sub_frame"],
+      },
+    });
+  }
+  if (profile.policy.httpsOnlyMode) {
+    rules.push({
+      id: 2,
+      priority: 2,
+      action: {
+        type: "upgradeScheme",
+      },
+      condition: {
+        urlFilter: "http://*",
+        excludedRequestDomains: ["127.0.0.1", "localhost"],
+        resourceTypes: ["main_frame", "sub_frame"],
+      },
+    });
+  }
+  return rules;
+}
+
+function buildContentPrivacyScript(
+  profile: NyxiumProfile,
+  userScripts: readonly UserScriptRecord[],
+  zapperRules: readonly ZapperRuleRecord[]
+): string {
+  const enabledScripts = userScripts.filter((s) => s.enabled);
+  const zapperData = zapperRules.map((z) => ({
+    hostPattern: z.hostPattern,
+    cssSelector: z.cssSelector,
+  }));
+
+  const scriptEntries = enabledScripts
+    .map((s) => {
+      return `{
+    id: ${JSON.stringify(s.id)},
+    matchPattern: ${JSON.stringify(s.matchPattern)},
+    runAt: ${JSON.stringify(s.runAt)},
+    fn: function(chrome, browser) {
+      "use strict";
+${s.code}
+    }
+  }`;
+    })
+    .join(",\n  ");
+
+  const cookieCssBlock = profile.policy.blockCookieBanners
+    ? `injectStyle("cookie-consent", ${JSON.stringify(COOKIE_BANNER_CSS)});`
+    : "// Cookie banner hiding disabled for this profile";
+
+  return `(function() {
+  "use strict";
+  function injectStyle(tag, cssText) {
+    try {
+      var style = document.createElement("style");
+      style.setAttribute("data-nyxium", tag);
+      style.textContent = cssText;
+      var root = document.head || document.documentElement;
+      if (root) {
+        root.appendChild(style);
+      } else {
+        document.addEventListener("DOMContentLoaded", function() {
+          (document.head || document.documentElement).appendChild(style);
+        }, { once: true });
+      }
+    } catch (_) {}
+  }
+
+  function hostMatches(pattern, host) {
+    if (!pattern) return false;
+    var p = String(pattern).toLowerCase();
+    var h = String(host || "").toLowerCase();
+    if (p === "*") return true;
+    return h === p || h.endsWith("." + p);
+  }
+
+  function globMatches(pattern, urlStr) {
+    if (pattern === "*" || pattern === "<all_urls>") return true;
+    var escaped = String(pattern).replace(/[.+^$()|[\\]\\\\{}]/g, "\\\\$&");
+    var regexStr = "^" + escaped.replace(/\\*/g, ".*").replace(/\\?/g, ".") + "$";
+    try {
+      return new RegExp(regexStr, "i").test(urlStr);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  ${cookieCssBlock}
+
+  var zapperRules = ${JSON.stringify(zapperData)};
+  if (zapperRules.length > 0) {
+    var curHost = (location && location.hostname) ? location.hostname : "";
+    var activeSelectors = [];
+    for (var i = 0; i < zapperRules.length; i += 1) {
+      if (hostMatches(zapperRules[i].hostPattern, curHost)) {
+        activeSelectors.push(zapperRules[i].cssSelector + " { display: none !important; visibility: hidden !important; }");
+      }
+    }
+    if (activeSelectors.length > 0) {
+      injectStyle("zapper", activeSelectors.join("\\n"));
+    }
+  }
+
+  var userScripts = [
+  ${scriptEntries}
+  ];
+
+  function runMatchingScripts(targetPhase) {
+    var href = (location && location.href) ? location.href : "";
+    for (var j = 0; j < userScripts.length; j += 1) {
+      var entry = userScripts[j];
+      if (entry.runAt !== targetPhase) continue;
+      if (!globMatches(entry.matchPattern, href)) continue;
+      try {
+        entry.fn.call(globalThis, undefined, undefined);
+      } catch (_) {}
+    }
+  }
+
+  runMatchingScripts("document_start");
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", function() {
+      runMatchingScripts("document_idle");
+    }, { once: true });
+  } else {
+    runMatchingScripts("document_idle");
+  }
+})();
+`;
+}
+
+export function buildProfilePrivacyExtension(
+  userDataDir: string,
+  profile: NyxiumProfile,
+  userScripts: readonly UserScriptRecord[],
+  zapperRules: readonly ZapperRuleRecord[]
+): string {
+  const resolvedRoot = path.resolve(userDataDir);
+  const extDir = path.resolve(resolvedRoot, "nyxium_ext");
+  const rel = path.relative(resolvedRoot, extDir);
+  if (rel.length === 0 || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Extension directory escapes userDataDir boundary: ${extDir}`);
+  }
+
+  fs.mkdirSync(extDir, { recursive: true });
+
+  const manifest = {
+    manifest_version: 3,
+    name: "Nyxium Privacy Shield",
+    version: "1.0.0",
+    permissions: ["declarativeNetRequest"],
+    host_permissions: ["http://*/*", "https://*/*"],
+    declarative_net_request: {
+      rule_resources: [
+        {
+          id: "nyxium_privacy_rules",
+          enabled: true,
+          path: "dnr_rules.json",
+        },
+      ],
+    },
+    content_scripts: [
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["content_privacy.js"],
+        run_at: "document_start",
+        all_frames: true,
+      },
+    ],
+  };
+
+  const dnrRules = buildDnrRules(profile);
+  const contentScript = buildContentPrivacyScript(profile, userScripts, zapperRules);
+
+  fs.writeFileSync(path.join(extDir, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
+  fs.writeFileSync(path.join(extDir, "dnr_rules.json"), JSON.stringify(dnrRules, null, 2), "utf8");
+  fs.writeFileSync(path.join(extDir, "content_privacy.js"), contentScript, "utf8");
+
+  return extDir;
+}

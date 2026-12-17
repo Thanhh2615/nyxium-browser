@@ -1,0 +1,570 @@
+import childProcess from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import { resolveSafeProfileDir } from "../config/profile_id";
+import {
+  coerceFiniteNumber,
+  type AdBlockLevel,
+  type DohMode,
+  type NyxiumProfile,
+} from "../config/profile_schema";
+import { generateUniqueFingerprintSeed } from "../fingerprint/presets";
+import { deriveHardwareVariation } from "../fingerprint/real_variation";
+import { AdBlockFilterState, type AdBlockSnapshot } from "../network/adblock_filter";
+import { IspBypassState, type IspBypassSnapshot } from "../network/isp_bypass";
+import { startProxyRelay, type ProxyRelayHandle } from "../network/proxy_relay";
+import type { SsrfValidationOptions } from "../network/ssrf_policy";
+import { validateSafeStartUrl } from "../network/url_sanitizer";
+import {
+  LoopbackCdpTransport,
+  allocateLoopbackPort,
+  type CdpSessionDriver,
+} from "./cdp_transport";
+import { replayStagedCookies } from "./cookie_transfer";
+import { buildNyxiumLaunchSpec } from "./launcher";
+import { LifecycleAdmissionController } from "./lifecycle_admission";
+import { buildProfilePrivacyExtension } from "./privacy_extension_builder";
+import type { ProfileStore } from "./profile_store";
+import { writeProfileRuntimeConfig } from "./profile_runtime_config";
+import { TemplateAndScriptStore } from "./template_and_script_store";
+
+export interface SpawnedBrowserHandle {
+  pid: number;
+  stop: () => Promise<void>;
+  onExit?: (cb: () => void) => void;
+}
+
+export type BrowserSpawnerFn = (
+  executablePath: string,
+  args: readonly string[],
+  env: Record<string, string>
+) => Promise<SpawnedBrowserHandle>;
+
+export type CdpDriverFactory = (
+  profileId: string,
+  cdpPort: number,
+  cdpToken: string
+) => Promise<CdpSessionDriver> | CdpSessionDriver;
+
+export interface ProcessOrchestratorOptions {
+  store: ProfileStore;
+  templateStore?: TemplateAndScriptStore | undefined;
+  admission?: LifecycleAdmissionController | undefined;
+  userDataRoot: string;
+  browserExecutablePath?: string | undefined;
+  ipcPort?: number | undefined;
+  ipcToken?: string | undefined;
+  allowPrivateProxyForTesting?: boolean | undefined;
+  dnsLookup?: SsrfValidationOptions["dnsLookup"] | undefined;
+  dohFetchImpl?: typeof fetch | undefined;
+  spawnBrowser?: BrowserSpawnerFn | undefined;
+  cdpDriverFactory?: CdpDriverFactory | undefined;
+}
+
+export interface ManagedSessionSnapshot {
+  profileId: string;
+  running: boolean;
+  pid: number;
+  relayPort: number;
+  cdpPort: number;
+  localProxyUrl: string;
+  startedAt: string;
+  userDataDir: string;
+  adBlock: AdBlockSnapshot;
+  ispBypass: IspBypassSnapshot;
+}
+
+interface InternalSession {
+  profileId: string;
+  pid: number;
+  relayPort: number;
+  cdpPort: number;
+  localProxyUrl: string;
+  startedAt: string;
+  userDataDir: string;
+  adBlock: AdBlockFilterState;
+  ispBypass: IspBypassState;
+  relay: ProxyRelayHandle;
+  cdpDriver?: CdpSessionDriver | undefined;
+  stopBrowser: () => Promise<void>;
+}
+
+function resolveDefaultBrowserExecutablePath(): string {
+  const fromEnv = process.env.NYXIUM_BROWSER_EXE?.trim();
+  if (fromEnv && fromEnv.length > 0) {
+    return fromEnv;
+  }
+  const binaryName = process.platform === "win32" ? "nyxium.exe" : "nyxium";
+  return path.resolve(import.meta.dirname, "..", "..", "..", "..", "nyxium-desktop", binaryName);
+}
+
+async function defaultSpawnBrowser(
+  executablePath: string,
+  args: readonly string[],
+  env: Record<string, string>
+): Promise<SpawnedBrowserHandle> {
+  if (!fs.existsSync(executablePath)) {
+    throw new Error(`Browser executable not found at: ${executablePath}`);
+  }
+  const proc = childProcess.spawn(executablePath, args, {
+    env,
+    cwd: path.dirname(executablePath),
+    detached: true,
+    stdio: "ignore",
+    windowsHide: false,
+  });
+  proc.unref();
+  const pid = proc.pid ?? 0;
+
+  return {
+    pid,
+    onExit: (cb) => {
+      proc.on("exit", () => cb());
+      proc.on("error", () => cb());
+    },
+    stop: async () => {
+      if (pid <= 0) return;
+      try {
+        if (process.platform === "win32") {
+          const killer = childProcess.spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          await new Promise<void>((resolve) => killer.on("exit", () => resolve()));
+        } else {
+          process.kill(pid, "SIGTERM");
+        }
+      } catch {
+        // Process already exited
+      }
+    },
+  };
+}
+
+export class NyxiumProcessOrchestrator {
+  private readonly store: ProfileStore;
+  private readonly templateStore: TemplateAndScriptStore;
+  private readonly admission: LifecycleAdmissionController;
+  private readonly userDataRoot: string;
+  private readonly browserExecutablePath: string;
+  private readonly ipcPort: number;
+  private readonly ipcToken: string;
+  private readonly allowPrivateProxyForTesting: boolean;
+  private readonly dnsLookup: SsrfValidationOptions["dnsLookup"] | undefined;
+  private readonly dohFetchImpl: typeof fetch | undefined;
+  private readonly spawnBrowser: BrowserSpawnerFn;
+  private readonly cdpDriverFactory: CdpDriverFactory | undefined;
+  private readonly sessions = new Map<string, InternalSession>();
+
+  constructor(opts: ProcessOrchestratorOptions) {
+    this.store = opts.store;
+    this.templateStore = opts.templateStore ?? new TemplateAndScriptStore(this.store);
+    this.admission = opts.admission ?? new LifecycleAdmissionController(8);
+    this.userDataRoot = opts.userDataRoot;
+    this.browserExecutablePath = opts.browserExecutablePath ?? resolveDefaultBrowserExecutablePath();
+    this.ipcPort = opts.ipcPort ?? 41234;
+    this.ipcToken = opts.ipcToken ?? crypto.randomBytes(24).toString("hex");
+    if (this.ipcToken.length < 32) {
+      throw new Error("NyxiumProcessOrchestrator requires ipcToken >= 32 chars");
+    }
+    this.allowPrivateProxyForTesting = Boolean(opts.allowPrivateProxyForTesting);
+    this.dnsLookup = opts.dnsLookup;
+    this.dohFetchImpl = opts.dohFetchImpl;
+    this.spawnBrowser = opts.spawnBrowser ?? defaultSpawnBrowser;
+    this.cdpDriverFactory = opts.cdpDriverFactory;
+  }
+
+  private toSnapshot(s: InternalSession): ManagedSessionSnapshot {
+    return {
+      profileId: s.profileId,
+      running: true,
+      pid: s.pid,
+      relayPort: s.relayPort,
+      cdpPort: s.cdpPort,
+      localProxyUrl: s.localProxyUrl,
+      startedAt: s.startedAt,
+      userDataDir: s.userDataDir,
+      adBlock: s.adBlock.getSnapshot(),
+      ispBypass: s.ispBypass.getSnapshot(),
+    };
+  }
+
+  async getCdpDriver(profileId: string): Promise<CdpSessionDriver> {
+    const session = this.sessions.get(profileId);
+    if (!session) {
+      throw new Error(`Profile "${profileId}" is not running`);
+    }
+    if (session.cdpDriver) {
+      return session.cdpDriver;
+    }
+    const driver = this.cdpDriverFactory
+      ? await this.cdpDriverFactory(profileId, session.cdpPort, this.ipcToken)
+      : await LoopbackCdpTransport.connect({
+          cdpPort: session.cdpPort,
+          expectedToken: this.ipcToken,
+          ssrfOpts: { dnsLookup: this.dnsLookup },
+        });
+    session.cdpDriver = driver;
+    await replayStagedCookies(this.store, profileId, driver).catch(() => undefined);
+    return driver;
+  }
+
+  getSession(profileId: string): ManagedSessionSnapshot | null {
+    const found = this.sessions.get(profileId);
+    return found ? this.toSnapshot(found) : null;
+  }
+
+  listSessions(): ManagedSessionSnapshot[] {
+    return Array.from(this.sessions.values()).map((s) => this.toSnapshot(s));
+  }
+
+  async launchProfile(profileId: string, startUrl?: string): Promise<ManagedSessionSnapshot> {
+    return this.admission.run(profileId, "start", async () => {
+      const existing = this.sessions.get(profileId);
+      if (existing) {
+        return this.toSnapshot(existing);
+      }
+
+      const profile = this.store.getProfile(profileId);
+      if (!profile) {
+        throw new Error(`Profile "${profileId}" not found`);
+      }
+
+      const trimmedStart = typeof startUrl === "string" ? startUrl.trim() : "";
+      let safeStartUrl = "chrome://newtab";
+      if (trimmedStart.length > 0) {
+        if (trimmedStart === "chrome://newtab" || trimmedStart === "about:blank") {
+          safeStartUrl = trimmedStart;
+        } else {
+          safeStartUrl = await validateSafeStartUrl(trimmedStart, {
+            dnsLookup: this.dnsLookup,
+          });
+        }
+      }
+
+      const adBlock = new AdBlockFilterState({
+        enabled: profile.policy.adBlockEnabled,
+        level: profile.policy.adBlockLevel,
+        customDomains: profile.policy.adBlockCustomDomains,
+        cnameUncloakEnabled: profile.policy.cnameUncloakEnabled,
+      });
+
+      const ispBypass = new IspBypassState({
+        dohMode: profile.policy.dohMode,
+        dohCustomUrl: profile.policy.dohCustomUrl,
+        tlsFragmentEnabled: profile.policy.tlsFragmentEnabled,
+        tlsFragmentSize: profile.policy.tlsFragmentSize,
+        fetchImpl: this.dohFetchImpl,
+      });
+
+      const relay = await startProxyRelay({
+        upstream: profile.proxy ?? "direct",
+        allowPrivateTargetForTesting: this.allowPrivateProxyForTesting,
+        dnsLookup: this.dnsLookup,
+        adBlock,
+        ispBypass,
+        cnameUncloakEnabled: profile.policy.cnameUncloakEnabled,
+        stripTrackingParams: profile.policy.stripTrackingParams,
+      });
+
+      try {
+        const userDataDir = resolveSafeProfileDir(this.userDataRoot, profile.id);
+        const userScripts = this.templateStore.listUserScripts(profileId, { limit: 50 }).items;
+        const zapperRules = this.templateStore.listZapperRules(profileId, { limit: 50 }).items;
+        const extensionDir = buildProfilePrivacyExtension(
+          userDataDir,
+          profile,
+          userScripts,
+          zapperRules
+        );
+
+        const cdpPort = await allocateLoopbackPort();
+        const spec = buildNyxiumLaunchSpec(profile, {
+          userDataRoot: this.userDataRoot,
+          ipcPort: this.ipcPort,
+          ipcToken: this.ipcToken,
+          proxyRelayUrl: relay.localProxyUrl,
+          extensionDir,
+          cdpPort,
+        });
+
+        writeProfileRuntimeConfig(spec.userDataDir, profile);
+
+        const launchArgs = [
+          ...spec.args,
+          "--new-window",
+          "--no-first-run",
+          "--no-default-browser-check",
+          safeStartUrl,
+        ];
+
+        const child = await this.spawnBrowser(this.browserExecutablePath, launchArgs, spec.env);
+        const session: InternalSession = {
+          profileId,
+          pid: child.pid,
+          relayPort: relay.port,
+          cdpPort,
+          localProxyUrl: relay.localProxyUrl,
+          startedAt: new Date().toISOString(),
+          userDataDir: spec.userDataDir,
+          adBlock,
+          ispBypass,
+          relay,
+          stopBrowser: child.stop,
+        };
+        this.sessions.set(profileId, session);
+
+        if (this.cdpDriverFactory) {
+          const driver = await this.cdpDriverFactory(profileId, cdpPort, this.ipcToken);
+          session.cdpDriver = driver;
+          await replayStagedCookies(this.store, profileId, driver).catch(() => undefined);
+        }
+
+        if (child.onExit) {
+          child.onExit(() => {
+            const cur = this.sessions.get(profileId);
+            if (cur === session) {
+              this.sessions.delete(profileId);
+              void session.cdpDriver?.close().catch(() => undefined);
+              void relay.stop().catch(() => undefined);
+            }
+          });
+        }
+
+        return this.toSnapshot(session);
+      } catch (err) {
+        await relay.stop().catch(() => undefined);
+        throw err;
+      }
+    });
+  }
+
+  async stopProfile(profileId: string): Promise<boolean> {
+    return this.admission.run(profileId, "stop", async () => {
+      const session = this.sessions.get(profileId);
+      if (!session) return false;
+      this.sessions.delete(profileId);
+      await session.cdpDriver?.close().catch(() => undefined);
+      await session.stopBrowser().catch(() => undefined);
+      await session.relay.stop().catch(() => undefined);
+      return true;
+    });
+  }
+
+  updateAdBlock(
+    profileId: string,
+    cfg: {
+      enabled: boolean;
+      level?: AdBlockLevel | undefined;
+      customDomains?: readonly string[] | undefined;
+      cnameUncloakEnabled?: boolean | undefined;
+      stripTrackingParams?: boolean | undefined;
+    }
+  ): { adBlock: AdBlockSnapshot; hotApplied: boolean } {
+    const profile = this.store.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`Profile "${profileId}" not found`);
+    }
+    const updated = this.store.upsertProfile(
+      {
+        ...profile,
+        policy: {
+          ...profile.policy,
+          adBlockEnabled: cfg.enabled,
+          adBlockLevel: cfg.level ?? profile.policy.adBlockLevel,
+          ...(cfg.cnameUncloakEnabled !== undefined
+            ? { cnameUncloakEnabled: cfg.cnameUncloakEnabled }
+            : {}),
+          ...(cfg.stripTrackingParams !== undefined
+            ? { stripTrackingParams: cfg.stripTrackingParams }
+            : {}),
+          ...(cfg.customDomains !== undefined
+            ? { adBlockCustomDomains: [...cfg.customDomains] }
+            : profile.policy.adBlockCustomDomains !== undefined
+              ? { adBlockCustomDomains: [...profile.policy.adBlockCustomDomains] }
+              : {}),
+        },
+      },
+      "adblock_update"
+    );
+
+    const live = this.sessions.get(profileId);
+    if (live) {
+      live.adBlock.configure({
+        enabled: updated.policy.adBlockEnabled,
+        level: updated.policy.adBlockLevel,
+        customDomains: updated.policy.adBlockCustomDomains,
+        cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
+      });
+      live.relay.updatePrivacyPolicy?.({
+        cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
+        stripTrackingParams: updated.policy.stripTrackingParams,
+      });
+      return { adBlock: live.adBlock.getSnapshot(), hotApplied: true };
+    }
+
+    const previewFilter = new AdBlockFilterState({
+      enabled: updated.policy.adBlockEnabled,
+      level: updated.policy.adBlockLevel,
+      customDomains: updated.policy.adBlockCustomDomains,
+      cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
+    });
+    return { adBlock: previewFilter.getSnapshot(), hotApplied: false };
+  }
+
+  updateIspBypass(
+    profileId: string,
+    cfg: {
+      dohMode: DohMode;
+      dohCustomUrl?: string | undefined;
+      tlsFragmentEnabled: boolean;
+      tlsFragmentSize?: number | undefined;
+    }
+  ): { ispBypass: IspBypassSnapshot; hotApplied: boolean } {
+    const profile = this.store.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`Profile "${profileId}" not found`);
+    }
+    const nextSize =
+      cfg.tlsFragmentSize !== undefined
+        ? Math.trunc(coerceFiniteNumber(cfg.tlsFragmentSize, "tlsFragmentSize", 1, 64))
+        : profile.policy.tlsFragmentSize;
+
+    const customUrlCandidate =
+      cfg.dohCustomUrl !== undefined
+        ? cfg.dohCustomUrl.trim().length > 0
+          ? cfg.dohCustomUrl.trim()
+          : undefined
+        : profile.policy.dohCustomUrl;
+
+    const updated = this.store.upsertProfile(
+      {
+        ...profile,
+        policy: {
+          ...profile.policy,
+          dohMode: cfg.dohMode,
+          ...(customUrlCandidate !== undefined ? { dohCustomUrl: customUrlCandidate } : {}),
+          tlsFragmentEnabled: Boolean(cfg.tlsFragmentEnabled),
+          tlsFragmentSize: nextSize,
+        },
+      },
+      "isp_bypass_update"
+    );
+
+    const live = this.sessions.get(profileId);
+    if (live) {
+      live.ispBypass.configure({
+        dohMode: updated.policy.dohMode,
+        dohCustomUrl: updated.policy.dohCustomUrl,
+        tlsFragmentEnabled: updated.policy.tlsFragmentEnabled,
+        tlsFragmentSize: updated.policy.tlsFragmentSize,
+      });
+      return { ispBypass: live.ispBypass.getSnapshot(), hotApplied: true };
+    }
+
+    const preview = new IspBypassState({
+      dohMode: updated.policy.dohMode,
+      dohCustomUrl: updated.policy.dohCustomUrl,
+      tlsFragmentEnabled: updated.policy.tlsFragmentEnabled,
+      tlsFragmentSize: updated.policy.tlsFragmentSize,
+    });
+    return { ispBypass: preview.getSnapshot(), hotApplied: false };
+  }
+
+  private async wipeDirectorySafely(targetDir: string): Promise<void> {
+    if (!fs.existsSync(targetDir)) return;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+      } catch {
+        // Retry on transient Windows file lock
+      }
+      if (!fs.existsSync(targetDir)) return;
+      await Bun.sleep(120);
+    }
+    if (fs.existsSync(targetDir)) {
+      throw new Error(`Failed to wipe profile data directory cleanly before regenerating identity: ${targetDir}`);
+    }
+  }
+
+  async newIdentity(profileId: string): Promise<{
+    profile: NyxiumProfile;
+    reopened: boolean;
+    session: ManagedSessionSnapshot | null;
+    wipedUserDataDir: boolean;
+  }> {
+    const wasRunning = this.sessions.has(profileId);
+    if (wasRunning) {
+      await this.stopProfile(profileId);
+    }
+
+    const updatedProfile = await this.admission.run(profileId, "cleanup", async () => {
+      if (this.sessions.has(profileId)) {
+        throw new Error(`Cannot regenerate identity while profile "${profileId}" is active`);
+      }
+      const existing = this.store.getProfile(profileId);
+      if (!existing) {
+        throw new Error(`Profile "${profileId}" not found`);
+      }
+
+      // Wipe profile storage FIRST so existing cookies/tokens can never link to the new fingerprint.
+      const userDataDir = resolveSafeProfileDir(this.userDataRoot, existing.id);
+      await this.wipeDirectorySafely(userDataDir);
+
+      const taken = this.store.getAllFingerprintSeeds();
+      taken.add(existing.fingerprintSeed);
+      const nextSeed = generateUniqueFingerprintSeed(taken);
+      const nextHw = deriveHardwareVariation(String(nextSeed), existing.fingerprint.os, {
+        cpuArch: existing.fingerprint.cpuArch,
+      });
+
+      const nextFingerprint = {
+        ...existing.fingerprint,
+        cpuCores: nextHw.cpuCores,
+        deviceMemoryGb: nextHw.deviceMemoryGb,
+        gpuAnchor: nextHw.gpuAnchor,
+        webglVendor: nextHw.webglVendor,
+        webglRenderer: nextHw.webglRenderer,
+        screen: nextHw.screen,
+        ...(nextHw.textVariation !== undefined ? { textVariation: nextHw.textVariation } : {}),
+      };
+      if (nextHw.textVariation === undefined) {
+        delete nextFingerprint.textVariation;
+      }
+
+      return this.store.upsertProfile(
+        {
+          ...existing,
+          seed: String(nextSeed),
+          fingerprintSeed: nextSeed,
+          fingerprint: nextFingerprint,
+        },
+        "new_identity"
+      );
+    });
+
+    if (wasRunning) {
+      const session = await this.launchProfile(profileId);
+      return {
+        profile: updatedProfile,
+        reopened: true,
+        session,
+        wipedUserDataDir: true,
+      };
+    }
+
+    return {
+      profile: updatedProfile,
+      reopened: false,
+      session: null,
+      wipedUserDataDir: true,
+    };
+  }
+
+  async stopAll(): Promise<void> {
+    const ids = Array.from(this.sessions.keys());
+    await Promise.all(ids.map((id) => this.stopProfile(id)));
+  }
+}
