@@ -89,6 +89,11 @@ describe("Nyxium desktop engine manager & mobile links", () => {
                   size: 100,
                   browser_download_url: "https://example.test/Nyxium-iOS-v2.0.0.zip",
                 },
+                {
+                  name: "Nyxium-Core-CPP-Windows-x64-v2.0.0.zip",
+                  size: 1500000,
+                  browser_download_url: "https://example.test/Nyxium-Core-CPP-Windows-x64-v2.0.0.zip",
+                },
               ],
             },
             {

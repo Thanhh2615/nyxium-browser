@@ -2,6 +2,11 @@
 
 All notable changes to **Nyxium Antidetect Browser** are documented in this file.
 
+## [1.1.2] - 2026-12-29
+
+### Fixed
+- **Release Asset Filter (`control_plane/src/runtime/browser_engine.ts`):** Excluded `core`, `cpp`, `sdk`, `headers`, `source`, and `symbols` archives in `isEngineAssetName()` so **Engine & Mobile** never picks `Nyxium-Core-CPP-Windows-x64-*.zip` over `NyxiumEngine-win-x64-*.zip`.
+
 ## [1.1.1] - 2026-12-29
 
 ### Fixed

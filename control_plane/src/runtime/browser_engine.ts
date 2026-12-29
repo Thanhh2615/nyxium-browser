@@ -518,7 +518,7 @@ export function isEngineAssetName(fileName: string): boolean {
   const lower = fileName.toLowerCase();
   if (!lower.endsWith(".zip")) return false;
   if (!lower.includes("nyxium")) return false;
-  if (lower.includes("manager")) return false;
+  if (/(manager|core|cpp|sdk|headers|source|symbols)/.test(lower)) return false;
   if (/(ios|iphone|ipad|ipa|trollstore|macos|osx|darwin|linux|android)/.test(lower)) return false;
   return true;
 }
