@@ -1,0 +1,49 @@
+import { createMulberry32 } from "./real_variation";
+
+export interface RuntimeBatteryTelemetry {
+  level: number;
+  charging: boolean;
+  chargingTime: number;
+  dischargingTime: number;
+}
+
+export interface RuntimeNetworkTelemetry {
+  rtt: number;
+  downlink: number;
+  effectiveType: "4g";
+  saveData: boolean;
+}
+
+export interface RuntimeTelemetry {
+  battery: RuntimeBatteryTelemetry;
+  network: RuntimeNetworkTelemetry;
+}
+
+const RTT_BUCKETS = [50, 50, 50, 75, 100, 100, 125, 150, 200] as const;
+
+export function deriveRuntimeTelemetry(seed: string, fingerprintSeed: number): RuntimeTelemetry {
+  const rand = createMulberry32(`${seed}:${fingerprintSeed}:telemetry`);
+  const level = Number((0.36 + rand() * 0.58).toFixed(2));
+  const dischargeScale = 0.5 + rand() * 0.9;
+  const dischargingTime = Math.max(
+    600,
+    Math.round((level * 28800 * dischargeScale) / 60) * 60
+  );
+  const rtt = RTT_BUCKETS[Math.min(Math.floor(rand() * RTT_BUCKETS.length), RTT_BUCKETS.length - 1)] ?? 50;
+  // Chromium NetworkQualityEstimator caps downlink at 10 Mbps and quantizes to 0.05 Mbps buckets.
+  const downlink = Math.min(10, Math.max(1.5, Math.round((1.5 + Math.pow(rand(), 1.35) * 8.5) * 20) / 20));
+  return {
+    battery: {
+      level,
+      charging: false,
+      chargingTime: Infinity,
+      dischargingTime,
+    },
+    network: {
+      rtt,
+      downlink,
+      effectiveType: "4g",
+      saveData: false,
+    },
+  };
+}

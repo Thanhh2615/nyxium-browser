@@ -45,6 +45,11 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
           <span class="navlabel">Kiểm tra Proxy</span>
           <span class="cnt" id="cnt-proxies">0</span>
         </button>
+        <button type="button" class="navitem" data-nav="engine" title="Trình duyệt &amp; Mobile">
+          <span class="nav-ico" data-ico="smartphone"></span>
+          <span class="navlabel">Trình duyệt &amp; Mobile</span>
+          <span class="cnt" id="cnt-engine">...</span>
+        </button>
 
         <div class="sidegroup">
           <div class="sidehead">Nhóm hồ sơ</div>
@@ -215,6 +220,63 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
                 <tbody id="wb-proxy-body"></tbody>
               </table>
             </div>
+          </div>
+        </section>
+
+        <section id="view-engine" class="workbench view-layer">
+          <div class="wb-section">
+            <div class="engine-head">
+              <h2>Trình duyệt trên máy</h2>
+              <button id="btn-engine-check" class="btn sm" type="button">Kiểm tra lại</button>
+            </div>
+            <div id="engine-status-banner" class="banner-result">Đang kiểm tra trình duyệt trên máy...</div>
+            <div id="engine-meta" class="engine-meta"></div>
+            <div id="engine-candidates" class="engine-candidates"></div>
+            <div id="engine-preferred-row" class="inline-row" style="margin-top:10px; display:none;">
+              <span id="engine-preferred-label" class="engine-meta"></span>
+              <button id="btn-engine-clear" class="btn sm" type="button">Bỏ chọn engine đã lưu</button>
+            </div>
+          </div>
+
+          <div class="wb-section">
+            <div class="engine-head">
+              <h2>Tải trình duyệt Nyxium bản mới nhất đã build</h2>
+              <button id="btn-engine-open-releases" class="btn sm" type="button">Mở trang Releases</button>
+            </div>
+            <div id="engine-release-info" class="engine-meta">Đang kiểm tra bản phát hành...</div>
+            <div class="inline-row" style="margin-top:10px;">
+              <button id="btn-engine-download-latest" class="btn primary" type="button">Tải bản mới nhất</button>
+            </div>
+            <div class="field" style="margin-top:12px;">
+              <label for="engine-custom-url">Hoặc dán URL trực tiếp tới gói .zip của engine (https)</label>
+              <div class="inline-row">
+                <input id="engine-custom-url" class="input mono" style="flex:1; min-width:240px;" type="text" placeholder="https://github.com/.../NyxiumEngine-win-x64.zip" />
+                <button id="btn-engine-download-url" class="btn" type="button">Tải từ URL</button>
+              </div>
+            </div>
+            <div id="engine-download-progress" class="engine-progress-wrap" style="display:none;">
+              <div class="progress-track"><div id="engine-progress-bar" class="progress-bar"></div></div>
+              <div id="engine-download-status" class="banner-result mono"></div>
+            </div>
+          </div>
+
+          <div class="wb-section">
+            <div class="engine-head">
+              <h2>Nyxium Mobile (iPhone / iPad)</h2>
+              <button id="btn-mobile-refresh" class="btn sm" type="button">Làm mới</button>
+            </div>
+            <div id="mobile-status-meta" class="engine-meta">Đang tải thông tin bản mobile...</div>
+            <div id="mobile-links" class="engine-link-grid"></div>
+            <div class="field" style="margin-top:14px;">
+              <label for="mobile-profile-select">Chuyển hồ sơ sang iPhone qua LAN (QR dùng một lần, mã hóa AES-256-GCM)</label>
+              <div class="inline-row">
+                <select id="mobile-profile-select" class="select" aria-label="Chọn hồ sơ để chia sẻ qua LAN"></select>
+                <button id="btn-mobile-share-lan" class="btn primary" type="button">Tạo mã QR LAN</button>
+                <button id="btn-mobile-copy-lan" class="btn" type="button">Sao chép địa chỉ LAN</button>
+              </div>
+              <div id="mobile-lan-info" class="engine-meta mono"></div>
+            </div>
+            <div id="mobile-transfer-info" class="engine-meta"></div>
           </div>
         </section>
       </div>

@@ -3,7 +3,7 @@
   <h1>Nyxium Antidetect Browser</h1>
   <p><strong>Nhân trình duyệt chống phát hiện 2 tầng (`154.0.8037.57-nyx.1`) &amp; Nền tảng quản lý đa hồ sơ Desktop + iOS</strong></p>
   <p>
-    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-111827?style=flat-square" alt="Release v1.0.0" /></a>
+    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-111827?style=flat-square" alt="Release v1.1.0" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ci.yml?branch=main&style=flat-square&label=Core%20CI" alt="Core CI" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ios-build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ios-build.yml?branch=main&style=flat-square&label=iOS%20CI" alt="iOS CI" /></a>
     <img src="https://img.shields.io/badge/C%2B%2B20-MSVC%20%2FW4%20%2FWX-1d4ed8?style=flat-square" alt="C++20 Core" />
@@ -110,7 +110,7 @@ npm run ui
 powershell -ExecutionPolicy Bypass -File scripts/build_desktop_manager.ps1 -DesktopOutDir .\dist\nyxium-manager
 ```
 
-Hoặc tải bản dựng sẵn `NyxiumManager-win-x64-v1.0.0.zip` tại [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.0.0). *(Lưu ý: Khi mở hồ sơ, Nyxium ưu tiên biến môi trường `NYXIUM_BROWSER_EXE`, kế đến `..\nyxium-desktop\nyxium.exe`, và tự động dự phòng sang trình duyệt nhân Chromium đã cài sẵn như Google Chrome / Chromium / Brave / Microsoft Edge nếu chưa có `nyxium.exe`.)*
+Hoặc tải các gói dựng sẵn (`NyxiumManager-win-x64-v1.1.0.zip`, `NyxiumEngine-win-x64-v1.1.0.zip`, `Nyxium-Core-CPP-Windows-x64-v1.1.0.zip`) tại [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.0). *(Lưu ý: Trong tab **Engine & Mobile**, Control Center tự kiểm tra trình duyệt đã có trên máy, cho phép tải gói engine mới nhất từ GitHub Releases hoặc dán URL `.zip`, và liên kết trực tiếp sang bản iOS qua QR LAN.)*
 
 ---
 

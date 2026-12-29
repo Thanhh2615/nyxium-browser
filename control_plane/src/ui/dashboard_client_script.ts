@@ -26,6 +26,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
         moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>',
         monitor: '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+        smartphone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
         chevronLeft: '<path d="m15 18-6-6 6-6"/>',
         chevronRight: '<path d="m9 18 6-6-6-6"/>',
         chevronDown: '<path d="m6 9 6 6 6-6"/>',
@@ -128,6 +129,11 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       let currentLanTicket = null;
       let currentLanProfile = null;
       let cmdIndex = 0;
+      let engineStatusCache = null;
+      let engineReleaseCache = null;
+      let mobileLinkCache = null;
+      let engineDownloadTimer = null;
+      let engineRefreshInFlight = false;
 
       const elCmdBackdrop = document.getElementById("command-palette");
       const elCmdInput = document.getElementById("cmd-input");
@@ -425,7 +431,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       function updateBulkBar() {
         const bar = document.getElementById("bulk-bar");
         const count = selectedIds.size;
-        bar.classList.toggle("open", count > 0 && activeNav !== "proxies");
+        bar.classList.toggle("open", count > 0 && activeNav !== "proxies" && activeNav !== "engine");
         document.getElementById("bulk-count").textContent = count + " đã chọn";
       }
 
@@ -458,6 +464,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         document.getElementById("cnt-isp").textContent = String(ispCount);
         document.getElementById("cnt-shield").textContent = String(shieldCount);
         document.getElementById("cnt-proxies").textContent = String(proxyCount);
+        const cntEngine = document.getElementById("cnt-engine");
+        if (cntEngine && engineStatusCache) {
+          cntEngine.textContent = engineStatusCache.found ? "OK" : "Thiếu";
+        }
 
         document.getElementById("st-running").textContent = String(running);
         document.getElementById("st-total").textContent = String(profiles.length);
@@ -509,11 +519,14 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           btn.classList.toggle("active", activeGroup === null && btn.getAttribute("data-nav") === nav);
         });
         const isProxyView = nav === "proxies" && activeGroup === null;
+        const isEngineView = nav === "engine" && activeGroup === null;
         const vRoster = document.getElementById("view-roster");
         const vProxies = document.getElementById("view-proxies");
-        vRoster.classList.toggle("is-active", !isProxyView);
+        const vEngine = document.getElementById("view-engine");
+        vRoster.classList.toggle("is-active", !isProxyView && !isEngineView);
         vProxies.classList.toggle("is-active", isProxyView);
-        document.getElementById("roster-head-controls").classList.toggle("is-hidden", isProxyView);
+        if (vEngine) vEngine.classList.toggle("is-active", isEngineView);
+        document.getElementById("roster-head-controls").classList.toggle("is-hidden", isProxyView || isEngineView);
 
         const titles = {
           all: "Tất cả hồ sơ",
@@ -521,6 +534,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           isp: "Vượt chặn ISP",
           shield: "Nyxium Shield",
           proxies: "Kiểm tra Proxy",
+          engine: "Trình duyệt & Mobile",
         };
         const titleEl = document.getElementById("page-title");
         titleEl.textContent = activeGroup ? ("Nhóm / " + activeGroup) : (titles[nav] || "Tất cả hồ sơ");
@@ -685,6 +699,448 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           tbody.appendChild(tr);
         }
       }
+
+      const ENGINE_SOURCE_LABELS = {
+        option: "Chỉ định",
+        preferred: "Đã chọn",
+        env: "Biến môi trường",
+        bundled: "Đi kèm",
+        installed: "Đã tải",
+        system: "Hệ thống",
+      };
+
+      function formatByteSize(bytes) {
+        if (typeof bytes !== "number" || !isFinite(bytes) || bytes <= 0) return "0 B";
+        if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+        if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return bytes + " B";
+      }
+
+      function openExternalLink(url) {
+        const trimmed = typeof url === "string" ? url.trim() : "";
+        if (!trimmed || trimmed.slice(0, 8).toLowerCase() !== "https://") {
+          notify("Chỉ hỗ trợ mở liên kết https", true);
+          return;
+        }
+        if (webviewHost) {
+          webviewHost.postMessage({ type: "nyxium-open-external", url: trimmed });
+          return;
+        }
+        window.open(trimmed, "_blank", "noopener,noreferrer");
+      }
+
+      function copyToClipboard(text) {
+        const fallbackCopy = () => {
+          try {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand("copy");
+            document.body.removeChild(ta);
+            return ok;
+          } catch (_) { return false; }
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(text).then(() => true).catch(() => fallbackCopy());
+        }
+        return Promise.resolve(fallbackCopy());
+      }
+
+      function setEngineBanner(node, kind, text) {
+        if (!node) return;
+        node.className = "banner-result" + (kind ? (" " + kind) : "") + (text ? " show" : "");
+        node.textContent = text || "";
+      }
+
+      function renderEngineStatus(status) {
+        const banner = document.getElementById("engine-status-banner");
+        const meta = document.getElementById("engine-meta");
+        const list = document.getElementById("engine-candidates");
+        const prefRow = document.getElementById("engine-preferred-row");
+        const prefLabel = document.getElementById("engine-preferred-label");
+        const badge = document.getElementById("cnt-engine");
+        if (!banner || !meta || !list) return;
+        list.textContent = "";
+        meta.textContent = "";
+        if (!status) {
+          setEngineBanner(banner, "err", "Không tải được trạng thái trình duyệt trên máy.");
+          if (prefRow) prefRow.style.display = "none";
+          if (badge) badge.textContent = "Lỗi";
+          return;
+        }
+        if (status.found) {
+          const kindLabel = status.activeKind === "nyxium" ? "Nyxium Engine" : "Chromium";
+          setEngineBanner(banner, "ok", "Đã phát hiện trình duyệt trên máy: " + kindLabel + (status.version ? (" · " + status.version) : ""));
+        } else {
+          setEngineBanner(banner, "err", "Máy chưa có trình duyệt Nyxium/Chromium phù hợp. Hãy tải engine bên dưới hoặc chọn một ứng viên đã có.");
+        }
+        const addMetaLine = (label, value) => {
+          const line = el("div", "engine-meta-line");
+          line.appendChild(el("strong", "", label + ": "));
+          line.appendChild(el("span", "mono", value));
+          meta.appendChild(line);
+        };
+        addMetaLine("Đang sử dụng", status.activePath || "Chưa xác định");
+        addMetaLine("Nguồn", (ENGINE_SOURCE_LABELS[status.activeSource] || status.activeSource || "Không rõ") + (status.found ? "" : " (chưa có tệp thực thi)"));
+        addMetaLine("Phiên bản", status.version || "Không đọc được");
+        addMetaLine("Thư mục lưu engine", status.stateDir || "-");
+        const candidates = status.candidates || [];
+        for (const cand of candidates) {
+          const row = el("div", "engine-candidate" + (cand.active ? " is-active" : ""));
+          const main = el("div", "engine-candidate-main");
+          const title = el("div", "engine-candidate-title");
+          title.appendChild(el("span", "", cand.label));
+          if (cand.active && cand.exists) title.appendChild(el("span", "engine-badge accent", "Đang dùng"));
+          if (!cand.exists) title.appendChild(el("span", "engine-badge warn", "Không tìm thấy"));
+          if (cand.recommended) title.appendChild(el("span", "engine-badge ok", "Khuyến nghị"));
+          title.appendChild(el("span", "engine-badge", (cand.kind === "nyxium" ? "Nyxium" : "Chromium") + " · " + (ENGINE_SOURCE_LABELS[cand.source] || cand.source)));
+          main.appendChild(title);
+          main.appendChild(el("div", "engine-candidate-path", cand.path));
+          if (cand.version) main.appendChild(el("div", "engine-candidate-path", "Phiên bản " + cand.version));
+          row.appendChild(main);
+          const useBtn = el("button", "btn sm", cand.active ? "Đang dùng" : (cand.exists ? "Dùng engine này" : "Không khả dụng"));
+          useBtn.type = "button";
+          useBtn.disabled = Boolean(cand.active || !cand.exists || !cand.selectable);
+          useBtn.onclick = async () => {
+            useBtn.disabled = true;
+            try {
+              const next = await api("/api/browser-engine/select", "POST", { candidateId: cand.id });
+              engineStatusCache = next;
+              renderEngineStatus(next);
+              renderEngineDownload(next.download);
+              syncEngineDownloadButtons();
+              notify("Đã chọn engine: " + cand.label + " (áp dụng cho lần mở hồ sơ tiếp theo)");
+            } catch (e) {
+              notify(e.message, true);
+              useBtn.disabled = false;
+            }
+          };
+          row.appendChild(useBtn);
+          list.appendChild(row);
+        }
+        if (candidates.length === 0) {
+          list.appendChild(el("div", "engine-meta", "Không có ứng viên trình duyệt nào được tìm thấy trên máy."));
+        }
+        if (prefRow && prefLabel) {
+          const hasPref = Boolean(status.preferredPath);
+          prefRow.style.display = hasPref ? "flex" : "none";
+          prefLabel.textContent = hasPref ? ("Engine đã lưu: " + status.preferredPath) : "";
+        }
+        if (badge) badge.textContent = status.found ? "OK" : "Thiếu";
+      }
+
+      function renderEngineRelease(release) {
+        const info = document.getElementById("engine-release-info");
+        const btnLatest = document.getElementById("btn-engine-download-latest");
+        if (!info) return;
+        info.textContent = "";
+        if (!release) {
+          info.appendChild(el("div", "engine-meta-line", "Không kiểm tra được bản phát hành mới nhất."));
+          if (btnLatest) btnLatest.textContent = "Tải bản mới nhất";
+          return;
+        }
+        const addLine = (text) => info.appendChild(el("div", "engine-meta-line", text));
+        if (release.tag) addLine("Bản phát hành mới nhất: " + release.tag);
+        if (release.asset) {
+          addLine("Gói engine Windows: " + release.asset.name + (release.asset.sizeBytes ? (" (" + formatByteSize(release.asset.sizeBytes) + ")") : ""));
+        }
+        if (release.message) addLine(release.message);
+        if (!release.asset && !release.message) addLine("Chưa có gói engine trong bản phát hành mới nhất.");
+        if (btnLatest) {
+          btnLatest.textContent = release.asset && release.tag ? ("Tải bản mới nhất (" + release.tag + ")") : "Tải bản mới nhất";
+        }
+      }
+
+      function renderEngineDownload(download) {
+        const wrap = document.getElementById("engine-download-progress");
+        const bar = document.getElementById("engine-progress-bar");
+        const status = document.getElementById("engine-download-status");
+        if (!wrap || !bar || !status) return;
+        if (!download || download.phase === "idle") {
+          wrap.style.display = "none";
+          bar.classList.remove("indeterminate");
+          bar.style.width = "0%";
+          status.className = "banner-result mono";
+          status.textContent = "";
+          return;
+        }
+        wrap.style.display = "flex";
+        const phase = download.phase;
+        let pct = 0;
+        let indeterminate = false;
+        if (typeof download.totalBytes === "number" && download.totalBytes > 0) {
+          pct = Math.min(100, Math.round((download.receivedBytes / download.totalBytes) * 100));
+        } else if (download.inProgress && phase === "downloading") {
+          indeterminate = true;
+        }
+        if (phase === "done") pct = 100;
+        bar.classList.toggle("indeterminate", indeterminate);
+        bar.style.width = indeterminate ? "40%" : (pct + "%");
+        let text = "";
+        if (phase === "resolving") text = "Đang kiểm tra bản phát hành mới nhất...";
+        else if (phase === "downloading") text = "Đang tải " + (download.fileName || "engine") + " · " + formatByteSize(download.receivedBytes) + (download.totalBytes ? (" / " + formatByteSize(download.totalBytes)) : "");
+        else if (phase === "extracting") text = "Đang giải nén gói engine...";
+        else if (phase === "installing") text = "Đang cài đặt engine vào thư mục ứng dụng...";
+        else if (phase === "done") text = "Đã cài đặt " + (download.fileName || "engine") + " và kích hoạt làm trình duyệt mặc định.";
+        else if (phase === "error") text = "Tải thất bại: " + (download.error || "Lỗi không xác định");
+        status.className = "banner-result show mono" + (phase === "error" ? " err" : (phase === "done" ? " ok" : ""));
+        status.textContent = text;
+      }
+
+      function syncEngineDownloadButtons() {
+        const latest = document.getElementById("btn-engine-download-latest");
+        const urlBtn = document.getElementById("btn-engine-download-url");
+        const clearBtn = document.getElementById("btn-engine-clear");
+        const busy = Boolean(engineStatusCache && engineStatusCache.download && engineStatusCache.download.inProgress);
+        if (latest) {
+          const hasAsset = Boolean(engineReleaseCache && engineReleaseCache.asset);
+          latest.disabled = busy || !hasAsset;
+          latest.title = hasAsset ? "" : ((engineReleaseCache && engineReleaseCache.message) || "Chưa có gói engine để tải");
+        }
+        if (urlBtn) urlBtn.disabled = busy;
+        if (clearBtn) clearBtn.disabled = busy || !(engineStatusCache && engineStatusCache.preferredPath);
+      }
+
+      function renderMobileLinks(mobile) {
+        const meta = document.getElementById("mobile-status-meta");
+        const grid = document.getElementById("mobile-links");
+        const select = document.getElementById("mobile-profile-select");
+        const lanInfo = document.getElementById("mobile-lan-info");
+        const transferInfo = document.getElementById("mobile-transfer-info");
+        if (!meta || !grid) return;
+        grid.textContent = "";
+        if (!mobile) {
+          meta.textContent = "Không tải được thông tin liên kết mobile.";
+          return;
+        }
+        meta.textContent = "Nyxium iOS " + mobile.ios.version + " (build " + mobile.ios.build + ") · Yêu cầu iOS " + mobile.ios.minIosVersion + "+ · Repo: " + mobile.repoUrl;
+        const cards = [
+          { title: "Hướng dẫn cài đặt iOS", desc: "Các bước sideload / TrollStore / build từ mã nguồn.", url: mobile.links.sideloadGuide },
+          { title: "Build iOS mới nhất (GitHub Actions)", desc: "Tải artifact IPA từ workflow ios-build.yml.", url: mobile.links.iosActions },
+          { title: "Bản phát hành mới nhất", desc: "Release, ghi chú thay đổi và gói cài đặt.", url: mobile.links.latestRelease },
+          { title: "Kho mã nguồn", desc: "Mã nguồn SwiftUI, C++ bridge và control plane.", url: mobile.links.repo },
+        ];
+        for (const card of cards) {
+          const box = el("div", "engine-link-card");
+          box.appendChild(el("strong", "", card.title));
+          box.appendChild(el("span", "", card.desc));
+          const openBtn = el("button", "btn sm", "Mở liên kết");
+          openBtn.type = "button";
+          openBtn.onclick = () => openExternalLink(card.url);
+          box.appendChild(openBtn);
+          grid.appendChild(box);
+        }
+        if (select) {
+          const prev = select.value;
+          select.textContent = "";
+          if (profiles.length === 0) {
+            const opt = el("option", "", "Chưa có hồ sơ để chia sẻ");
+            opt.value = "";
+            select.appendChild(opt);
+          } else {
+            for (const p of profiles) {
+              const opt = el("option", "", p.name + " (" + p.id + ")");
+              opt.value = p.id;
+              select.appendChild(opt);
+            }
+            if (prev && profiles.some((p) => p.id === prev)) select.value = prev;
+          }
+        }
+        if (lanInfo) {
+          const addrs = mobile.lanAddresses && mobile.lanAddresses.length > 0 ? mobile.lanAddresses : ["127.0.0.1"];
+          lanInfo.textContent = "IP LAN: " + addrs.join(", ") + " · Đề xuất: " + mobile.recommendedHost;
+        }
+        if (transferInfo) {
+          transferInfo.textContent = "Chuyển hồ sơ: " + mobile.transfer.shareScheme + " · tệp " + mobile.transfer.fileExtension + " · " + mobile.transfer.encryption + " · TTL " + mobile.transfer.ttlSeconds + "s" + (mobile.transfer.singleUse ? " · dùng một lần" : "");
+        }
+      }
+
+      function stopEngineDownloadPolling() {
+        if (engineDownloadTimer) {
+          clearInterval(engineDownloadTimer);
+          engineDownloadTimer = null;
+        }
+      }
+
+      function ensureEngineDownloadPolling() {
+        if (engineDownloadTimer) return;
+        engineDownloadTimer = setInterval(async () => {
+          try {
+            const status = await api("/api/browser-engine/status", "GET");
+            engineStatusCache = status;
+            renderEngineStatus(status);
+            renderEngineDownload(status.download);
+            syncEngineDownloadButtons();
+            if (!status.download || !status.download.inProgress) {
+              stopEngineDownloadPolling();
+              if (status.download && status.download.phase === "done") {
+                notify("Đã tải và cài đặt trình duyệt Nyxium mới");
+                void loadEngineRelease(false);
+              } else if (status.download && status.download.phase === "error") {
+                notify("Tải trình duyệt thất bại: " + (status.download.error || ""), true);
+              }
+            }
+          } catch (_) {
+            stopEngineDownloadPolling();
+          }
+        }, 700);
+      }
+
+      async function loadEngineStatus() {
+        try {
+          const status = await api("/api/browser-engine/status", "GET");
+          engineStatusCache = status;
+          renderEngineStatus(status);
+          renderEngineDownload(status.download);
+          if (status.download && status.download.inProgress) ensureEngineDownloadPolling();
+        } catch (e) {
+          engineStatusCache = null;
+          renderEngineStatus(null);
+        }
+        syncEngineDownloadButtons();
+      }
+
+      async function loadEngineRelease(refresh) {
+        try {
+          const release = await api("/api/browser-engine/release" + (refresh ? "?refresh=1" : ""), "GET");
+          engineReleaseCache = release;
+          renderEngineRelease(release);
+        } catch (e) {
+          engineReleaseCache = null;
+          renderEngineRelease(null);
+          const info = document.getElementById("engine-release-info");
+          if (info) info.textContent = "Không kiểm tra được bản phát hành: " + e.message;
+        }
+        syncEngineDownloadButtons();
+      }
+
+      async function loadMobileLinks() {
+        try {
+          const mobile = await api("/api/mobile/links", "GET");
+          mobileLinkCache = mobile;
+          renderMobileLinks(mobile);
+        } catch (e) {
+          mobileLinkCache = null;
+          renderMobileLinks(null);
+        }
+      }
+
+      async function refreshEngineView(forceRelease) {
+        if (engineRefreshInFlight) return;
+        engineRefreshInFlight = true;
+        try {
+          await Promise.all([
+            loadEngineStatus(),
+            loadEngineRelease(Boolean(forceRelease)),
+            loadMobileLinks(),
+          ]);
+        } finally {
+          engineRefreshInFlight = false;
+        }
+      }
+
+      function renderEngineView() {
+        if (engineStatusCache) {
+          renderEngineStatus(engineStatusCache);
+          renderEngineDownload(engineStatusCache.download);
+        }
+        if (engineReleaseCache) renderEngineRelease(engineReleaseCache);
+        if (mobileLinkCache) renderMobileLinks(mobileLinkCache);
+        syncEngineDownloadButtons();
+        void refreshEngineView(false);
+      }
+
+      async function startEngineDownload(payload) {
+        const latest = document.getElementById("btn-engine-download-latest");
+        const urlBtn = document.getElementById("btn-engine-download-url");
+        if (latest) latest.disabled = true;
+        if (urlBtn) urlBtn.disabled = true;
+        try {
+          const progress = await api("/api/browser-engine/download", "POST", payload);
+          if (engineStatusCache) engineStatusCache.download = progress;
+          renderEngineDownload(progress);
+          syncEngineDownloadButtons();
+          ensureEngineDownloadPolling();
+          notify("Bắt đầu tải gói trình duyệt");
+        } catch (e) {
+          notify(e.message, true);
+          syncEngineDownloadButtons();
+        }
+      }
+
+      document.getElementById("btn-engine-check").onclick = async () => {
+        await refreshEngineView(true);
+        notify("Đã kiểm tra lại trình duyệt và bản phát hành");
+      };
+
+      document.getElementById("btn-engine-clear").onclick = async () => {
+        try {
+          const next = await api("/api/browser-engine/clear", "POST", {});
+          engineStatusCache = next;
+          renderEngineStatus(next);
+          renderEngineDownload(next.download);
+          syncEngineDownloadButtons();
+          notify("Đã bỏ chọn engine đã lưu");
+        } catch (e) { notify(e.message, true); }
+      };
+
+      document.getElementById("btn-engine-open-releases").onclick = () => {
+        const url = engineReleaseCache && engineReleaseCache.releasesUrl
+          ? engineReleaseCache.releasesUrl
+          : "https://github.com/Thanhh2615/nyxium-browser/releases";
+        openExternalLink(url);
+      };
+
+      document.getElementById("btn-engine-download-latest").onclick = () => {
+        void startEngineDownload({});
+      };
+
+      document.getElementById("btn-engine-download-url").onclick = () => {
+        const input = document.getElementById("engine-custom-url");
+        const url = input ? input.value.trim() : "";
+        if (!url) {
+          notify("Hãy dán URL gói .zip của engine", true);
+          return;
+        }
+        void startEngineDownload({ url });
+      };
+
+      document.getElementById("engine-custom-url").onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          document.getElementById("btn-engine-download-url").click();
+        }
+      };
+
+      document.getElementById("btn-mobile-refresh").onclick = async () => {
+        await loadMobileLinks();
+        notify("Đã làm mới thông tin mobile");
+      };
+
+      document.getElementById("btn-mobile-copy-lan").onclick = async () => {
+        const mobile = mobileLinkCache;
+        const addrs = mobile && mobile.lanAddresses && mobile.lanAddresses.length > 0 ? mobile.lanAddresses : [];
+        if (addrs.length === 0) {
+          notify("Không tìm thấy địa chỉ LAN khả dụng", true);
+          return;
+        }
+        const ok = await copyToClipboard(addrs.join(", "));
+        notify(ok ? "Đã sao chép địa chỉ LAN" : "Không sao chép được địa chỉ LAN", !ok);
+      };
+
+      document.getElementById("btn-mobile-share-lan").onclick = async () => {
+        const select = document.getElementById("mobile-profile-select");
+        const id = select ? select.value : "";
+        const profile = profiles.find((item) => item.id === id);
+        if (!profile) {
+          notify("Chưa có hồ sơ để chia sẻ sang iPhone", true);
+          return;
+        }
+        await openLanShareModal(profile);
+      };
 
       function renderRoster() {
         const rows = getFilteredSortedProfiles();
@@ -1159,6 +1615,8 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         renderSidebarCounts();
         if (activeNav === "proxies" && activeGroup === null) {
           renderProxyWorkbench();
+        } else if (activeNav === "engine" && activeGroup === null) {
+          renderEngineView();
         } else {
           renderRoster();
         }
@@ -2084,6 +2542,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           { label: "Tạo hồ sơ mới", meta: "Action", run: () => openDrawer(null) },
           { label: "Tạo từ mẫu / Nhập .nyxpack", meta: "Template / Pack", run: () => openImportOrTemplateModal() },
           { label: "Mở Kho Proxy tập trung", meta: "View", run: () => selectView("proxies", null) },
+          { label: "Trình duyệt & Mobile (Engine, tải bản mới, QR LAN)", meta: "View", run: () => selectView("engine", null) },
           { label: "Bật / Tắt thanh Đồng bộ cửa sổ", meta: "Sync", run: () => { elSyncBar.classList.toggle("open"); renderSyncControls(); } },
         ];
         profiles.forEach((p) => {

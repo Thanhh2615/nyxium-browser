@@ -2,6 +2,8 @@ import path from "node:path";
 import { validateProfileCoherence } from "../config/coherence_validator";
 import { resolveSafeProfileDir } from "../config/profile_id";
 import type { NyxiumProfile } from "../config/profile_schema";
+import { createMulberry32 } from "../fingerprint/real_variation";
+import { resolveScreenGeometry } from "../fingerprint/screen_geometry";
 import { resolveDohEndpointUrl } from "../network/isp_bypass";
 
 export const HELPER_ENV_ALLOWLIST = [
@@ -103,6 +105,48 @@ export interface NyxiumLaunchSpec {
   env: Record<string, string>;
 }
 
+export interface LaunchWindowBounds {
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+}
+
+function roundEven(value: number): number {
+  return Math.max(2, Math.round(value / 2) * 2);
+}
+
+export function resolveLaunchWindowBounds(profile: NyxiumProfile): LaunchWindowBounds {
+  const geometry = resolveScreenGeometry(profile.fingerprint.screen, profile.fingerprint.os);
+  const rand = createMulberry32(
+    `${profile.seed}:${profile.fingerprintSeed}:window:${profile.fingerprint.os}`
+  );
+  const clamp = (value: number, min: number, max: number): number =>
+    Math.min(Math.max(value, min), max);
+
+  const widthRatio = 0.62 + rand() * 0.16;
+  const heightRatio = 0.64 + rand() * 0.16;
+  const maxWidth = Math.max(320, Math.floor((geometry.availWidth - 24) / 2) * 2);
+  const minWidth = Math.min(820, maxWidth);
+  const width = clamp(
+    roundEven(geometry.availWidth * widthRatio),
+    Math.floor(minWidth / 2) * 2,
+    maxWidth
+  );
+  const maxHeight = Math.max(240, Math.floor((geometry.availHeight - 24) / 2) * 2);
+  const minHeight = Math.min(540, maxHeight);
+  const height = clamp(
+    roundEven(geometry.availHeight * heightRatio),
+    Math.floor(minHeight / 2) * 2,
+    maxHeight
+  );
+  const freeX = Math.max(0, geometry.availWidth - width);
+  const freeY = Math.max(0, geometry.availHeight - height);
+  const x = Math.min(freeX, roundEven(freeX * (0.3 + rand() * 0.4)));
+  const y = geometry.availTop + Math.min(freeY, roundEven(freeY * (0.25 + rand() * 0.4)));
+  return { width, height, x, y };
+}
+
 export function buildNyxiumLaunchSpec(
   profile: NyxiumProfile,
   opts: LaunchSpecOptions
@@ -163,6 +207,7 @@ export function buildNyxiumLaunchSpec(
   const userDataDir = resolveSafeProfileDir(safeRoot, profile.id);
   const fp = profile.fingerprint;
   const pol = profile.policy;
+  const bounds = resolveLaunchWindowBounds(profile);
 
   const args: string[] = [
     `--user-data-dir=${userDataDir}`,
@@ -246,6 +291,8 @@ export function buildNyxiumLaunchSpec(
 
   // Standard Chromium & native core CLI flags consumed directly by the shipped browser engine
   args.push(
+    `--window-size=${bounds.width},${bounds.height}`,
+    `--window-position=${bounds.x},${bounds.y}`,
     `--lang=${fp.locale}`,
     `--force-webrtc-ip-handling-policy=${fp.webrtcPolicy}`,
     "--disable-blink-features=AutomationControlled",

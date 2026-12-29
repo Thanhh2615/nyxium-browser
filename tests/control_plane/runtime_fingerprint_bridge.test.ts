@@ -406,4 +406,70 @@ describe("Nyxium Bot-Check Prevention & Runtime Fingerprint Bridge", () => {
     await dynOrch.launchProfile(profile.id);
     expect(dynSpawned).toEqual([dynamicFakeExe]);
   });
+
+  test("direct profiles without TLS fragmentation skip loopback CONNECT proxy to preserve native HTTP/3 (QUIC)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-direct-quic-"));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const directProfile = createNyxiumProfilePreset({
+      id: "direct_quic_01",
+      name: "Direct QUIC",
+      os: "windows",
+      countryCode: "VN",
+      adBlockEnabled: true,
+      adBlockLevel: "standard",
+      dohMode: "cloudflare",
+      tlsFragmentEnabled: false,
+    });
+    const fragProfile = createNyxiumProfilePreset({
+      id: "direct_frag_01",
+      name: "Direct TLS Fragment",
+      os: "windows",
+      countryCode: "VN",
+      tlsFragmentEnabled: true,
+    });
+    const store = new ProfileStore(path.join(tmpDir, "store.sqlite"));
+    cleanups.push(() => store.close());
+    store.upsertProfile(directProfile, "create");
+    store.upsertProfile(fragProfile, "create");
+
+    const calls: Array<{ id: string; args: readonly string[] }> = [];
+    const orch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot: path.join(tmpDir, "profiles"),
+      spawnBrowser: async (_exe, args) => {
+        const idArg = args.find((a) => a.startsWith("--user-data-dir=")) ?? "";
+        calls.push({ id: idArg, args });
+        return { pid: 56000 + calls.length, stop: async () => undefined };
+      },
+    });
+    cleanups.push(() => orch.stopAll());
+
+    const directSnap = await orch.launchProfile(directProfile.id);
+    expect(directSnap.relayPort).toBe(0);
+    expect(directSnap.localProxyUrl).toBe("");
+    const directArgs = calls[0]?.args ?? [];
+    expect(directArgs.some((a) => a.startsWith("--proxy-server="))).toBe(false);
+    expect(directArgs).toContain("--dns-over-https-mode=secure");
+    expect(directArgs).toContain("--dns-over-https-templates=https://1.1.1.1/dns-query");
+    const dnrRaw = fs.readFileSync(
+      path.join(directSnap.userDataDir, "nyxium_ext", "dnr_rules.json"),
+      "utf8"
+    );
+    const dnrRules = JSON.parse(dnrRaw) as Array<{ action?: { type?: string }; condition?: { requestDomains?: string[] } }>;
+    const adRule = dnrRules.find((r) => r.action?.type === "block");
+    expect(adRule?.condition?.requestDomains).toContain("doubleclick.net");
+
+    const hotFrag = orch.updateIspBypass(directProfile.id, {
+      dohMode: "cloudflare",
+      tlsFragmentEnabled: true,
+      tlsFragmentSize: 2,
+    });
+    expect(hotFrag.hotApplied).toBe(false);
+
+    const fragSnap = await orch.launchProfile(fragProfile.id);
+    expect(fragSnap.relayPort).toBeGreaterThan(0);
+    expect(fragSnap.localProxyUrl.startsWith("http://127.0.0.1:")).toBe(true);
+    expect(calls[1]?.args).toContain(`--proxy-server=${fragSnap.localProxyUrl}`);
+  });
 });

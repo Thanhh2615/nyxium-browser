@@ -8,7 +8,13 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 
 function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === ".git" || entry.name === "build" || entry.name === "node_modules") {
+    if (
+      entry.name === ".git" ||
+      entry.name === "build" ||
+      entry.name === "dist" ||
+      entry.name === ".serena" ||
+      entry.name === "node_modules"
+    ) {
       continue;
     }
     const full = path.join(dir, entry.name);
@@ -87,7 +93,7 @@ test("Zero legacy or reference project names remain across repository sources an
     ["network", "\\.chrome"].join(""),
   ];
   const forbiddenRe = new RegExp(`(${forbiddenTokens.join("|")})`, "i");
-  const binaryExts = new Set([".png", ".ico", ".exe", ".dll", ".obj", ".lib", ".pdb", ".woff2", ".ipa", ".tipa"]);
+  const binaryExts = new Set([".png", ".ico", ".exe", ".dll", ".obj", ".lib", ".pdb", ".woff2", ".ipa", ".tipa", ".zip"]);
 
   const violations = [];
   for (const file of walkFiles(REPO_ROOT)) {
@@ -175,7 +181,7 @@ test("OSS publish hygiene: zero personal developer paths or Google API key liter
     ].join("|"),
     "i"
   );
-  const binaryExts = new Set([".png", ".ico", ".exe", ".dll", ".obj", ".lib", ".pdb", ".woff2", ".ipa", ".tipa"]);
+  const binaryExts = new Set([".png", ".ico", ".exe", ".dll", ".obj", ".lib", ".pdb", ".woff2", ".ipa", ".tipa", ".zip"]);
   const hits = [];
   for (const file of walkFiles(REPO_ROOT)) {
     const ext = path.extname(file).toLowerCase();

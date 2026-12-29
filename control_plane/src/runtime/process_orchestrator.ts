@@ -29,6 +29,11 @@ import { buildProfilePrivacyExtension } from "./privacy_extension_builder";
 import type { ProfileStore } from "./profile_store";
 import { writeProfileRuntimeConfig } from "./profile_runtime_config";
 import { TemplateAndScriptStore } from "./template_and_script_store";
+import {
+  resolveWindowFitTarget,
+  startWindowFitWatcher,
+  type WindowFitWatcher,
+} from "./window_fit";
 
 export interface SpawnedBrowserHandle {
   pid: number;
@@ -48,6 +53,11 @@ export type CdpDriverFactory = (
   cdpToken: string
 ) => Promise<CdpSessionDriver> | CdpSessionDriver;
 
+export type WindowFitWatcherFactory = (
+  profile: NyxiumProfile,
+  cdpPort: number
+) => WindowFitWatcher | null | undefined;
+
 export interface ProcessOrchestratorOptions {
   store: ProfileStore;
   templateStore?: TemplateAndScriptStore | undefined;
@@ -61,6 +71,7 @@ export interface ProcessOrchestratorOptions {
   dohFetchImpl?: typeof fetch | undefined;
   spawnBrowser?: BrowserSpawnerFn | undefined;
   cdpDriverFactory?: CdpDriverFactory | undefined;
+  windowFitWatcherFactory?: WindowFitWatcherFactory | false | undefined;
 }
 
 export interface ManagedSessionSnapshot {
@@ -86,8 +97,9 @@ interface InternalSession {
   userDataDir: string;
   adBlock: AdBlockFilterState;
   ispBypass: IspBypassState;
-  relay: ProxyRelayHandle;
+  relay: ProxyRelayHandle | undefined;
   cdpDriver?: CdpSessionDriver | undefined;
+  windowFit?: WindowFitWatcher | undefined;
   stopBrowser: () => Promise<void>;
 }
 
@@ -341,7 +353,7 @@ export class NyxiumProcessOrchestrator {
   private readonly templateStore: TemplateAndScriptStore;
   private readonly admission: LifecycleAdmissionController;
   private readonly userDataRoot: string;
-  private readonly configuredBrowserExecutablePath: string | undefined;
+  private configuredBrowserExecutablePath: string | undefined;
   private readonly ipcPort: number;
   private readonly ipcToken: string;
   private readonly allowPrivateProxyForTesting: boolean;
@@ -349,6 +361,7 @@ export class NyxiumProcessOrchestrator {
   private readonly dohFetchImpl: typeof fetch | undefined;
   private readonly spawnBrowser: BrowserSpawnerFn;
   private readonly cdpDriverFactory: CdpDriverFactory | undefined;
+  private readonly windowFitWatcherFactory: WindowFitWatcherFactory | undefined;
   private readonly sessions = new Map<string, InternalSession>();
 
   constructor(opts: ProcessOrchestratorOptions) {
@@ -374,6 +387,27 @@ export class NyxiumProcessOrchestrator {
     this.dohFetchImpl = opts.dohFetchImpl;
     this.spawnBrowser = opts.spawnBrowser ?? defaultSpawnBrowser;
     this.cdpDriverFactory = opts.cdpDriverFactory;
+    const defaultWindowFitEnabled = opts.spawnBrowser === undefined;
+    this.windowFitWatcherFactory =
+      opts.windowFitWatcherFactory === false
+        ? undefined
+        : opts.windowFitWatcherFactory ??
+          (defaultWindowFitEnabled
+            ? (profile, cdpPort) => {
+                try {
+                  return startWindowFitWatcher(cdpPort, resolveWindowFitTarget(profile));
+                } catch {
+                  return undefined;
+                }
+              }
+            : undefined);
+  }
+
+  setBrowserExecutablePath(executablePath: string): void {
+    this.configuredBrowserExecutablePath = validateSafeBrowserExecutablePath(
+      executablePath,
+      process.platform ?? "win32"
+    );
   }
 
   private toSnapshot(s: InternalSession): ManagedSessionSnapshot {
@@ -459,15 +493,19 @@ export class NyxiumProcessOrchestrator {
         fetchImpl: this.dohFetchImpl,
       });
 
-      const relay = await startProxyRelay({
-        upstream: profile.proxy ?? "direct",
-        allowPrivateTargetForTesting: this.allowPrivateProxyForTesting,
-        dnsLookup: this.dnsLookup,
-        adBlock,
-        ispBypass,
-        cnameUncloakEnabled: profile.policy.cnameUncloakEnabled,
-        stripTrackingParams: profile.policy.stripTrackingParams,
-      });
+      const requiresLoopbackRelay =
+        profile.proxy !== undefined || profile.policy.tlsFragmentEnabled;
+      const relay = requiresLoopbackRelay
+        ? await startProxyRelay({
+            upstream: profile.proxy ?? "direct",
+            allowPrivateTargetForTesting: this.allowPrivateProxyForTesting,
+            dnsLookup: this.dnsLookup,
+            adBlock,
+            ispBypass,
+            cnameUncloakEnabled: profile.policy.cnameUncloakEnabled,
+            stripTrackingParams: profile.policy.stripTrackingParams,
+          })
+        : undefined;
 
       try {
         const userDataDir = resolveSafeProfileDir(this.userDataRoot, profile.id);
@@ -485,7 +523,7 @@ export class NyxiumProcessOrchestrator {
           userDataRoot: this.userDataRoot,
           ipcPort: this.ipcPort,
           ipcToken: this.ipcToken,
-          proxyRelayUrl: relay.localProxyUrl,
+          ...(relay ? { proxyRelayUrl: relay.localProxyUrl } : {}),
           extensionDir,
           cdpPort,
         });
@@ -503,17 +541,24 @@ export class NyxiumProcessOrchestrator {
         const executablePath =
           this.configuredBrowserExecutablePath ?? resolveDefaultBrowserExecutablePath();
         const child = await this.spawnBrowser(executablePath, launchArgs, spec.env);
+        let windowFit: WindowFitWatcher | undefined;
+        try {
+          windowFit = this.windowFitWatcherFactory?.(profile, cdpPort) ?? undefined;
+        } catch {
+          windowFit = undefined;
+        }
         const session: InternalSession = {
           profileId,
           pid: child.pid,
-          relayPort: relay.port,
+          relayPort: relay?.port ?? 0,
           cdpPort,
-          localProxyUrl: relay.localProxyUrl,
+          localProxyUrl: relay?.localProxyUrl ?? "",
           startedAt: new Date().toISOString(),
           userDataDir: spec.userDataDir,
           adBlock,
           ispBypass,
           relay,
+          windowFit,
           stopBrowser: child.stop,
         };
         this.sessions.set(profileId, session);
@@ -529,15 +574,16 @@ export class NyxiumProcessOrchestrator {
             const cur = this.sessions.get(profileId);
             if (cur === session) {
               this.sessions.delete(profileId);
+              session.windowFit?.stop();
               void session.cdpDriver?.close().catch(() => undefined);
-              void relay.stop().catch(() => undefined);
+              if (relay) void relay.stop().catch(() => undefined);
             }
           });
         }
 
         return this.toSnapshot(session);
       } catch (err) {
-        await relay.stop().catch(() => undefined);
+        if (relay) await relay.stop().catch(() => undefined);
         throw err;
       }
     });
@@ -548,9 +594,10 @@ export class NyxiumProcessOrchestrator {
       const session = this.sessions.get(profileId);
       if (!session) return false;
       this.sessions.delete(profileId);
+      session.windowFit?.stop();
       await session.cdpDriver?.close().catch(() => undefined);
       await session.stopBrowser().catch(() => undefined);
-      await session.relay.stop().catch(() => undefined);
+      if (session.relay) await session.relay.stop().catch(() => undefined);
       return true;
     });
   }
@@ -600,11 +647,14 @@ export class NyxiumProcessOrchestrator {
         customDomains: updated.policy.adBlockCustomDomains,
         cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
       });
-      live.relay.updatePrivacyPolicy?.({
-        cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
-        stripTrackingParams: updated.policy.stripTrackingParams,
-      });
-      return { adBlock: live.adBlock.getSnapshot(), hotApplied: true };
+      if (live.relay) {
+        live.relay.updatePrivacyPolicy?.({
+          cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
+          stripTrackingParams: updated.policy.stripTrackingParams,
+        });
+        return { adBlock: live.adBlock.getSnapshot(), hotApplied: true };
+      }
+      return { adBlock: live.adBlock.getSnapshot(), hotApplied: false };
     }
 
     const previewFilter = new AdBlockFilterState({
@@ -663,7 +713,7 @@ export class NyxiumProcessOrchestrator {
         tlsFragmentEnabled: updated.policy.tlsFragmentEnabled,
         tlsFragmentSize: updated.policy.tlsFragmentSize,
       });
-      return { ispBypass: live.ispBypass.getSnapshot(), hotApplied: true };
+      return { ispBypass: live.ispBypass.getSnapshot(), hotApplied: live.relay !== undefined };
     }
 
     const preview = new IspBypassState({

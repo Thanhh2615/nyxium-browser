@@ -21,6 +21,7 @@ release/
 ios/Nyxium.xcodeproj/
 .vs/
 .bun/
+.serena/
 node_modules/
 .DS_Store
 Thumbs.db

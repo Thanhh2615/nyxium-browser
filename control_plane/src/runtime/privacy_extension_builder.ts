@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { NyxiumProfile } from "../config/profile_schema";
+import {
+  STANDARD_AD_DOMAINS,
+  STRICT_EXTRA_DOMAINS,
+  normalizeDomainRule,
+} from "../network/adblock_filter";
 import { TRACKING_QUERY_PARAMS } from "../network/url_sanitizer";
 import type { UserScriptRecord, ZapperRuleRecord } from "./template_and_script_store";
 
@@ -42,11 +47,15 @@ interface DnrRule {
       }
     | {
         type: "upgradeScheme";
+      }
+    | {
+        type: "block";
       };
   condition: {
-    urlFilter: string;
+    urlFilter?: string;
+    requestDomains?: string[];
     excludedRequestDomains?: string[];
-    resourceTypes: string[];
+    resourceTypes?: string[];
   };
 }
 
@@ -86,6 +95,28 @@ function buildDnrRules(profile: NyxiumProfile): DnrRule[] {
         resourceTypes: ["main_frame", "sub_frame"],
       },
     });
+  }
+  if (profile.policy.adBlockEnabled) {
+    const blocked = new Set<string>(STANDARD_AD_DOMAINS);
+    if (profile.policy.adBlockLevel === "strict") {
+      for (const domain of STRICT_EXTRA_DOMAINS) blocked.add(domain);
+    }
+    for (const raw of profile.policy.adBlockCustomDomains ?? []) {
+      const normalized = normalizeDomainRule(raw);
+      if (normalized) blocked.add(normalized);
+    }
+    const requestDomains = Array.from(blocked);
+    if (requestDomains.length > 0) {
+      rules.push({
+        id: 3,
+        priority: 3,
+        action: { type: "block" },
+        condition: {
+          requestDomains,
+          excludedRequestDomains: ["127.0.0.1", "localhost"],
+        },
+      });
+    }
   }
   return rules;
 }
@@ -218,7 +249,7 @@ export function buildProfilePrivacyExtension(
   const manifest = {
     manifest_version: 3,
     name: "Nyxium Privacy Shield",
-    version: "1.0.0",
+    version: "1.1.0",
     permissions: ["declarativeNetRequest"],
     host_permissions: ["http://*/*", "https://*/*"],
     declarative_net_request: {

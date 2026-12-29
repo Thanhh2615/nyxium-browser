@@ -35,6 +35,11 @@ import {
   loadCookiesFromStore,
   saveCookiesToStore,
 } from "../runtime/cookie_transfer";
+import { buildMobileLinkStatus } from "../runtime/mobile_link";
+import {
+  BrowserEngineService,
+  defaultEngineStateDir,
+} from "../runtime/browser_engine";
 import { CookieWarmupRunner } from "../runtime/cookie_warmup";
 import {
   NyxiumProcessOrchestrator,
@@ -75,6 +80,10 @@ export interface UiServerOptions {
   dbPath?: string | undefined;
   userDataRoot?: string | undefined;
   browserExecutablePath?: string | undefined;
+  engineStateDir?: string | undefined;
+  engineFetchImpl?: typeof fetch | undefined;
+  engineEnv?: NodeJS.ProcessEnv | undefined;
+  mobileRepoUrl?: string | undefined;
   sessionToken?: string | undefined;
   repoRoot?: string | undefined;
   allowPrivateProxyForTesting?: boolean | undefined;
@@ -95,6 +104,7 @@ export interface UiServerHandle {
   warmupRunner: CookieWarmupRunner;
   synchronizer: WindowSynchronizer;
   orchestrator: NyxiumProcessOrchestrator;
+  engineService: BrowserEngineService;
   stop: () => Promise<void>;
 }
 
@@ -120,11 +130,22 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
   });
   const templateStore = new TemplateAndScriptStore(store);
-  const orchestrator = new NyxiumProcessOrchestrator({
+  let orchestrator: NyxiumProcessOrchestrator | undefined;
+  const engineService = new BrowserEngineService({
+    repoRoot,
+    stateDir: opts.engineStateDir ?? defaultEngineStateDir(repoRoot),
+    explicitExecutablePath: opts.browserExecutablePath,
+    env: opts.engineEnv,
+    fetchImpl: opts.engineFetchImpl,
+    onEngineChanged: (executablePath) => {
+      orchestrator?.setBrowserExecutablePath(executablePath);
+    },
+  });
+  orchestrator = new NyxiumProcessOrchestrator({
     store,
     templateStore,
     userDataRoot,
-    browserExecutablePath: opts.browserExecutablePath,
+    browserExecutablePath: engineService.getActiveExecutablePath(),
     allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
     dnsLookup: opts.dnsLookup,
     dohFetchImpl: opts.dohFetchImpl,
@@ -253,6 +274,63 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           runningCount: sessions.length,
           sessions,
         });
+        return;
+      }
+
+      if (method === "GET" && reqPath === "/api/browser-engine/status") {
+        sendJson(res, 200, engineService.getStatus());
+        return;
+      }
+
+      if (method === "GET" && reqPath === "/api/browser-engine/release") {
+        const refreshFlag = parsedUrl.searchParams.get("refresh");
+        const refresh = refreshFlag === "1" || refreshFlag === "true";
+        try {
+          const release = await engineService.getLatestRelease({ refresh });
+          sendJson(res, 200, release);
+        } catch (err) {
+          sendJson(res, 502, {
+            error: {
+              code: "ENGINE_RELEASE_UNAVAILABLE",
+              message: err instanceof Error ? err.message : "Không thể kiểm tra bản phát hành trình duyệt",
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === "POST" && reqPath === "/api/browser-engine/select") {
+        const b = asObj(await readJsonBody(req));
+        const candidateId = typeof b.candidateId === "string" ? b.candidateId.trim() : "";
+        if (!candidateId) {
+          sendJson(res, 400, {
+            error: { code: "VALIDATION_ERROR", message: "Thiếu candidateId của trình duyệt" },
+          });
+          return;
+        }
+        sendJson(res, 200, engineService.selectCandidate(candidateId));
+        return;
+      }
+
+      if (method === "POST" && reqPath === "/api/browser-engine/clear") {
+        sendJson(res, 200, engineService.clearPreference());
+        return;
+      }
+
+      if (method === "POST" && reqPath === "/api/browser-engine/download") {
+        const b = asObj(await readJsonBody(req));
+        const rawUrl = typeof b.url === "string" ? b.url : undefined;
+        const progress = await engineService.startDownload(rawUrl !== undefined ? { url: rawUrl } : {});
+        sendJson(res, 202, progress);
+        return;
+      }
+
+      if (method === "GET" && reqPath === "/api/mobile/links") {
+        sendJson(
+          res,
+          200,
+          buildMobileLinkStatus({ repoRoot, repoUrl: opts.mobileRepoUrl, env: opts.engineEnv })
+        );
         return;
       }
 
@@ -1216,6 +1294,7 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     warmupRunner,
     synchronizer,
     orchestrator,
+    engineService,
     stop: async () => {
       synchronizer.stop();
       warmupRunner.stopAll();

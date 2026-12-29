@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { NYXIUM_ENGINE_VERSION, type NyxiumProfile } from "../config/profile_schema";
+import { GPU_ANCHOR_PROFILES } from "../fingerprint/gpu_anchor_profiles";
+import { resolveOsFontFamilies } from "../fingerprint/os_font_lists";
+import { deriveRuntimeTelemetry } from "../fingerprint/runtime_telemetry";
+import { resolveScreenGeometry } from "../fingerprint/screen_geometry";
 
 const FALLBACK_BUILD_VERSION = "154.0.8037.57";
 const HEX_ALPHABET_RE = /^[0-9a-f]+$/i;
@@ -84,9 +88,13 @@ export function buildRuntimeConfigMap(profile: NyxiumProfile): Record<string, st
   const pol = profile.policy;
   const buildVer = extractChromiumBuildVersion(profile.engineVersion);
   const osMeta = resolveOsClientHintMeta(fp.os, fp.cpuArch);
-  const gpuMeta = resolveWebGpuMeta(fp.webglVendor);
+  const anchorProfile = GPU_ANCHOR_PROFILES[fp.gpuAnchor];
+  const gpuMeta = anchorProfile?.webgpu
+    ? { vendor: anchorProfile.webgpu.vendor, architecture: anchorProfile.webgpu.architecture }
+    : resolveWebGpuMeta(fp.webglVendor);
   const deviceMem = clampW3cDeviceMemoryGb(fp.deviceMemoryGb);
-  const availHeight = Math.max(400, Math.trunc(fp.screen.height) - (fp.os === "windows" ? 40 : 28));
+  const geometry = resolveScreenGeometry(fp.screen, fp.os);
+  const telemetry = deriveRuntimeTelemetry(profile.seed, profile.fingerprintSeed);
   const noiseMode = fp.noiseStrategy === "zero-pixel-noise" ? "off" : "noise";
 
   const entries: Record<string, string> = {
@@ -116,10 +124,10 @@ export function buildRuntimeConfigMap(profile: NyxiumProfile): Record<string, st
     "nyx_core.navigator.client_rects.mode": noiseMode,
     "nyx_core.navigator.screen.width": String(Math.trunc(fp.screen.width)),
     "nyx_core.navigator.screen.height": String(Math.trunc(fp.screen.height)),
-    "nyx_core.navigator.screen.avail_width": String(Math.trunc(fp.screen.width)),
-    "nyx_core.navigator.screen.avail_height": String(availHeight),
-    "nyx_core.navigator.screen.avail_left": "0",
-    "nyx_core.navigator.screen.avail_top": "0",
+    "nyx_core.navigator.screen.avail_width": String(geometry.availWidth),
+    "nyx_core.navigator.screen.avail_height": String(geometry.availHeight),
+    "nyx_core.navigator.screen.avail_left": String(geometry.availLeft),
+    "nyx_core.navigator.screen.avail_top": String(geometry.availTop),
     "nyx_core.navigator.screen.color_depth": String(Math.trunc(fp.screen.colorDepth)),
     "nyx_core.navigator.screen.pixcel_depth": String(Math.trunc(fp.screen.colorDepth)),
     "nyx_core.navigator.pixel_ratio": String(fp.screen.deviceScaleFactor),
@@ -140,6 +148,37 @@ export function buildRuntimeConfigMap(profile: NyxiumProfile): Record<string, st
 
   if (fp.webrtcPublicIp) {
     entries["webrtc.public_ip"] = fp.webrtcPublicIp;
+  }
+
+  entries["nyx_core.network.rtt"] = String(telemetry.network.rtt);
+  entries["nyx_core.network.downlink"] = String(telemetry.network.downlink);
+  entries["nyx_core.network.effective_type"] = telemetry.network.effectiveType;
+  entries["nyx_core.network.save_data"] = String(telemetry.network.saveData);
+  entries["nyx_core.value.battery.level"] = String(telemetry.battery.level);
+  entries["nyx_core.value.battery.charging"] = String(telemetry.battery.charging);
+  entries["nyx_core.value.battery.charging_time"] = String(telemetry.battery.chargingTime);
+  entries["nyx_core.value.battery.discharging_time"] = String(telemetry.battery.dischargingTime);
+
+  const osFonts = resolveOsFontFamilies(fp.os);
+  if (osFonts && osFonts.length > 0) {
+    entries["nyx_core.fonts"] = osFonts.join(",");
+  }
+
+  if (anchorProfile) {
+    for (const [paramKey, paramValue] of Object.entries(anchorProfile.webgl.params)) {
+      entries[`nyx_core.webgl.webgl_param.${paramKey}`] = paramValue;
+    }
+    for (const [precisionKey, precisionValue] of Object.entries(anchorProfile.webgl.precision)) {
+      entries[`nyx_core.webgl.webgl_param.${precisionKey}`] = precisionValue;
+    }
+    entries["nyx_core.webgl.webgl_param.webgl_extension"] = anchorProfile.webgl.extensions1;
+    entries["nyx_core.webgl.webgl_param.webgl_extension_2"] = anchorProfile.webgl.extensions2;
+    if (anchorProfile.webgpu) {
+      entries["nyx_core.webgpu.features"] = anchorProfile.webgpu.features;
+      for (const [limitKey, limitValue] of Object.entries(anchorProfile.webgpu.limits)) {
+        entries[`nyx_core.webgpu.param.${limitKey}`] = limitValue;
+      }
+    }
   }
 
   return entries;

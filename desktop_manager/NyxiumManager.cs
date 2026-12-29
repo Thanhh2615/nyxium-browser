@@ -283,17 +283,47 @@ namespace NyxiumManager
             return match.Success ? match.Groups[1].Value : null;
         }
 
+        private static void OpenExternalHttps(string rawUri)
+        {
+            if (string.IsNullOrEmpty(rawUri))
+            {
+                return;
+            }
+            Uri uri;
+            if (!Uri.TryCreate(rawUri, UriKind.Absolute, out uri))
+            {
+                return;
+            }
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = uri.AbsoluteUri;
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch
+            {
+                // Ignore shell launch failures for external URLs
+            }
+        }
+
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
             if (!IsAllowedLocalUri(e.Uri, uiPort))
             {
                 e.Cancel = true;
+                OpenExternalHttps(e.Uri);
             }
         }
 
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
         {
             e.Handled = true;
+            OpenExternalHttps(e.Uri);
         }
 
         private void HandleWindowAction(string action)
@@ -357,6 +387,11 @@ namespace NyxiumManager
                     {
                         ApplyTitleBarTheme(!isLight);
                     });
+                    return;
+                }
+                if (string.Equals(msgType, "nyxium-open-external", StringComparison.Ordinal))
+                {
+                    OpenExternalHttps(ExtractJsonStringField(json, "url"));
                 }
             }
             catch

@@ -60,13 +60,25 @@ declare module "node:path" {
 }
 
 declare module "node:fs" {
+  export interface Dirent {
+    name: string;
+    isFile(): boolean;
+    isDirectory(): boolean;
+  }
   const fs: {
     existsSync(p: string): boolean;
-    statSync(p: string): { isFile(): boolean };
+    statSync(p: string): { isFile(): boolean; isDirectory(): boolean; mtimeMs: number; size: number };
     accessSync(p: string, mode?: number): void;
     mkdirSync(p: string, opts?: { recursive?: boolean }): string | undefined;
     mkdtempSync(prefix: string): string;
     rmSync(p: string, opts?: { recursive?: boolean; force?: boolean }): void;
+    renameSync(oldPath: string, newPath: string): void;
+    statSync(p: string): { isFile(): boolean; isDirectory(): boolean; mtimeMs: number; size: number };
+    readdirSync(p: string, opts: { withFileTypes: true }): Dirent[];
+    readdirSync(p: string): string[];
+    openSync(p: string, flags: string): number;
+    writeSync(fd: number, data: Uint8Array): number;
+    closeSync(fd: number): void;
     readFileSync(p: string, encoding: "utf8"): string;
     readFileSync(p: string): Buffer;
     writeFileSync(p: string, data: string | Uint8Array, encoding?: string): void;
@@ -268,6 +280,28 @@ declare module "node:child_process" {
       on(event: "exit", listener: (code: number | null) => void): this;
       on(event: "error", listener: (err: Error) => void): this;
     }
+    export interface ExecFileOptions {
+      env?: NodeJS.ProcessEnv | undefined;
+      timeout?: number | undefined;
+      windowsHide?: boolean | undefined;
+    }
+    export interface ExecFileSyncOptions {
+      env?: NodeJS.ProcessEnv | undefined;
+      timeout?: number | undefined;
+      windowsHide?: boolean | undefined;
+      stdio?: "ignore" | "pipe" | "inherit" | undefined;
+    }
+    export function execFile(
+      command: string,
+      args: readonly string[],
+      options: ExecFileOptions,
+      callback: (error: Error | null, stdout: string, stderr: string) => void
+    ): void;
+    export function execFileSync(
+      command: string,
+      args: readonly string[],
+      options?: ExecFileSyncOptions
+    ): Buffer;
     export function spawn(
       command: string,
       args: readonly string[],

@@ -166,12 +166,59 @@ export function selectTextVariationBucket(
 
 const DEFAULT_SCREEN: ScreenSpec = { width: 1920, height: 1080, colorDepth: 24, deviceScaleFactor: 1 };
 
-const SCREEN_POOL: readonly ScreenSpec[] = [
-  DEFAULT_SCREEN,
-  { width: 2560, height: 1440, colorDepth: 24, deviceScaleFactor: 1 },
-  { width: 1536, height: 864, colorDepth: 24, deviceScaleFactor: 1.25 },
-  { width: 1440, height: 900, colorDepth: 24, deviceScaleFactor: 2 },
-];
+interface WeightedScreenOption {
+  screen: ScreenSpec;
+  weight: number;
+}
+
+const SCREEN_POOLS: Record<OsType, readonly WeightedScreenOption[]> = {
+  windows: [
+    { screen: { width: 1920, height: 1080, colorDepth: 24, deviceScaleFactor: 1 }, weight: 40 },
+    { screen: { width: 1536, height: 864, colorDepth: 24, deviceScaleFactor: 1.25 }, weight: 18 },
+    { screen: { width: 1366, height: 768, colorDepth: 24, deviceScaleFactor: 1 }, weight: 12 },
+    { screen: { width: 2560, height: 1440, colorDepth: 24, deviceScaleFactor: 1 }, weight: 9 },
+    { screen: { width: 2048, height: 1152, colorDepth: 24, deviceScaleFactor: 1.25 }, weight: 6 },
+    { screen: { width: 1920, height: 1080, colorDepth: 24, deviceScaleFactor: 2 }, weight: 4 },
+    { screen: { width: 1280, height: 720, colorDepth: 24, deviceScaleFactor: 1.5 }, weight: 4 },
+    { screen: { width: 1600, height: 900, colorDepth: 24, deviceScaleFactor: 1 }, weight: 3 },
+    { screen: { width: 2560, height: 1440, colorDepth: 24, deviceScaleFactor: 1.5 }, weight: 2 },
+    { screen: { width: 1280, height: 800, colorDepth: 24, deviceScaleFactor: 1 }, weight: 2 },
+  ],
+  macos: [
+    { screen: { width: 1470, height: 956, colorDepth: 24, deviceScaleFactor: 2 }, weight: 30 },
+    { screen: { width: 1512, height: 982, colorDepth: 24, deviceScaleFactor: 2 }, weight: 20 },
+    { screen: { width: 1728, height: 1117, colorDepth: 24, deviceScaleFactor: 2 }, weight: 12 },
+    { screen: { width: 1440, height: 900, colorDepth: 24, deviceScaleFactor: 2 }, weight: 12 },
+    { screen: { width: 1920, height: 1080, colorDepth: 24, deviceScaleFactor: 1 }, weight: 10 },
+    { screen: { width: 2560, height: 1440, colorDepth: 24, deviceScaleFactor: 1 }, weight: 7 },
+    { screen: { width: 2560, height: 1440, colorDepth: 24, deviceScaleFactor: 2 }, weight: 5 },
+    { screen: { width: 1280, height: 800, colorDepth: 24, deviceScaleFactor: 2 }, weight: 4 },
+  ],
+  linux: [
+    { screen: { width: 1920, height: 1080, colorDepth: 24, deviceScaleFactor: 1 }, weight: 42 },
+    { screen: { width: 1366, height: 768, colorDepth: 24, deviceScaleFactor: 1 }, weight: 15 },
+    { screen: { width: 2560, height: 1440, colorDepth: 24, deviceScaleFactor: 1 }, weight: 14 },
+    { screen: { width: 1920, height: 1080, colorDepth: 24, deviceScaleFactor: 2 }, weight: 8 },
+    { screen: { width: 3840, height: 2160, colorDepth: 24, deviceScaleFactor: 1 }, weight: 5 },
+    { screen: { width: 1680, height: 1050, colorDepth: 24, deviceScaleFactor: 1 }, weight: 5 },
+    { screen: { width: 1280, height: 800, colorDepth: 24, deviceScaleFactor: 1 }, weight: 4 },
+    { screen: { width: 2560, height: 1600, colorDepth: 24, deviceScaleFactor: 1 }, weight: 3 },
+    { screen: { width: 1440, height: 900, colorDepth: 24, deviceScaleFactor: 1 }, weight: 4 },
+  ],
+};
+
+function selectScreen(os: OsType, seed: string): ScreenSpec {
+  const pool = SCREEN_POOLS[os];
+  const totalWeight = pool.reduce((sum, option) => sum + option.weight, 0);
+  const rand = createMulberry32(`${seed}:screen:${os}`);
+  let cursor = rand() * totalWeight;
+  for (const option of pool) {
+    cursor -= option.weight;
+    if (cursor < 0) return { ...option.screen };
+  }
+  const fallback = pool[pool.length - 1]?.screen;
+  return fallback !== undefined ? { ...fallback } : { ...DEFAULT_SCREEN };
+}
 
 export interface DerivedHardwareVariation {
   cpuCores: number;
@@ -206,11 +253,7 @@ export function deriveHardwareVariation(
     anchor = rand() < 0.55 ? ANCHOR_WIN_INTEL : ANCHOR_WIN_NVIDIA;
   }
 
-  const screenIdx =
-    os === "macos"
-      ? 3
-      : Math.min(Math.floor(rand() * 3), SCREEN_POOL.length - 1);
-  const screen = SCREEN_POOL[screenIdx] ?? DEFAULT_SCREEN;
+  const screen = selectScreen(os, seed);
   const textVariation = selectTextVariationBucket(os, seed);
 
   return {

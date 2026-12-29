@@ -374,7 +374,7 @@ describe("Nyxium Task 10: Profile ID Optimization, New Identity & Live ISP Bypas
       hotApplied: boolean;
       ispBypass: { dohMode: string; tlsFragmentEnabled: boolean; tlsFragmentSize: number };
     };
-    expect(ispJson.hotApplied).toBe(true);
+    expect(ispJson.hotApplied).toBe(false);
     expect(ispJson.ispBypass.dohMode).toBe("quad9");
     expect(ispJson.ispBypass.tlsFragmentEnabled).toBe(true);
     expect(ispJson.ispBypass.tlsFragmentSize).toBe(4);
