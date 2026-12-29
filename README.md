@@ -3,7 +3,7 @@
   <h1>Nyxium Antidetect Browser</h1>
   <p><strong>Hardened Dual-Layer Antidetect Engine (`154.0.8037.57-nyx.1`) &amp; Multi-Profile Orchestration Platform</strong></p>
   <p>
-    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-111827?style=flat-square" alt="Release v1.1.0" /></a>
+    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/release-v1.1.1-111827?style=flat-square" alt="Release v1.1.1" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ci.yml?branch=main&style=flat-square&label=Core%20CI" alt="Core CI" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ios-build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ios-build.yml?branch=main&style=flat-square&label=iOS%20CI" alt="iOS CI" /></a>
     <img src="https://img.shields.io/badge/C%2B%2B20-MSVC%20%2FW4%20%2FWX-1d4ed8?style=flat-square" alt="C++20 Core" />
@@ -141,7 +141,7 @@ flowchart TB
 - **Bun** (`>= 1.1` for `bun install`, `bun test`, `bun:sqlite`, and `bunx tsc`)
 - **Node.js** (`>= 20` for ES module contract verification via `node --test`)
 - **CMake** (`>= 3.20`, optional alternative build entrypoint via `CMakeLists.txt`)
-- **Chromium / Nyxium Desktop Engine Binary:** This repository builds `engine/nyxium_core/`, `NyxiumManager.exe`, and release packaging via `scripts/package_release.ps1`. When launching browser profiles, Nyxium resolves `NYXIUM_BROWSER_EXE` first, then `..\nyxium-desktop\nyxium.exe` (or any engine downloaded in the **Engine & Mobile** tab), and automatically falls back to an installed Chromium-compatible browser (Google Chrome, Chromium, Brave, or Microsoft Edge) if `nyxium.exe` is not present. Download prebuilt `NyxiumManager.exe`, `NyxiumEngine-win-x64-v1.1.0.zip`, and `Nyxium-Core-CPP-Windows-x64-v1.1.0.zip` from [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.0) or build locally below.
+- **Chromium / Nyxium Desktop Engine Binary:** This repository builds `engine/nyxium_core/`, `NyxiumManager.exe`, and release packaging via `scripts/package_release.ps1`. When launching browser profiles, Nyxium resolves `NYXIUM_BROWSER_EXE` first, then `..\nyxium-desktop\nyxium.exe` (or any engine downloaded in the **Engine & Mobile** tab), and automatically falls back to an installed Chromium-compatible browser (Google Chrome, Chromium, Brave, or Microsoft Edge) if `nyxium.exe` is not present. Download prebuilt `NyxiumManager.exe` (`v1.1.1`), `Nyxium-Core-CPP-Windows-x64-v1.1.1.zip`, and `NyxiumEngine-win-x64-v1.1.0.zip` from [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.1) or build locally below.
 
 ### Run Verification & Launch
 

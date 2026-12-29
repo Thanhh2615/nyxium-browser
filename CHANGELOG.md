@@ -2,6 +2,11 @@
 
 All notable changes to **Nyxium Antidetect Browser** are documented in this file.
 
+## [1.1.1] - 2026-12-29
+
+### Fixed
+- **Default `welcome.html` Start Page (`control_plane/src/runtime/process_orchestrator.ts`):** When launching a profile without an explicit `startUrl`, Nyxium now opens the sibling `welcome.html` Live Runtime Console first (`file:///.../welcome.html?profile=...&os=...&gpu=...&noise=...&webrtc=...&switches=...`), falling back to `chrome://newtab` when absent while keeping external caller-supplied `file://` URLs strictly rejected.
+
 ## [1.1.0] - 2026-12-29
 
 ### Added

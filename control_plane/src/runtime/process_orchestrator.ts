@@ -301,6 +301,42 @@ export function resolveDefaultBrowserExecutablePath(
   return bundledPath;
 }
 
+function buildWelcomeStartUrl(
+  executablePath: string,
+  profile: NyxiumProfile,
+  specArgs: readonly string[]
+): string | null {
+  const welcomePath = path.join(path.dirname(executablePath), "welcome.html");
+  if (!isSafeAbsolutePath(welcomePath, process.platform ?? "win32")) {
+    return null;
+  }
+  try {
+    if (!fs.existsSync(welcomePath) || !fs.statSync(welcomePath).isFile()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  const normalized = welcomePath.replace(/\\/g, "/");
+  const encodedPath = normalized
+    .split("/")
+    .map((segment, idx) =>
+      idx === 0 && /^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)
+    )
+    .join("/")
+    .replace(/^\/+/, "");
+  const switchCount = specArgs.filter((arg) => arg.startsWith("--nyx-")).length;
+  const query = [
+    `profile=${encodeURIComponent(profile.id)}`,
+    `os=${encodeURIComponent(profile.fingerprint.os)}`,
+    `gpu=${encodeURIComponent(profile.fingerprint.gpuAnchor)}`,
+    `noise=${encodeURIComponent(profile.fingerprint.noiseStrategy)}`,
+    `webrtc=${encodeURIComponent(profile.fingerprint.webrtcPolicy)}`,
+    `switches=${encodeURIComponent(String(switchCount))}`,
+  ].join("&");
+  return `file:///${encodedPath}?${query}`;
+}
+
 async function defaultSpawnBrowser(
   executablePath: string,
   args: readonly string[],
@@ -530,16 +566,21 @@ export class NyxiumProcessOrchestrator {
 
         writeProfileRuntimeConfig(spec.userDataDir, profile);
 
+        const executablePath =
+          this.configuredBrowserExecutablePath ?? resolveDefaultBrowserExecutablePath();
+        const effectiveStartUrl =
+          trimmedStart.length > 0
+            ? safeStartUrl
+            : (buildWelcomeStartUrl(executablePath, profile, spec.args) ?? "chrome://newtab");
+
         const launchArgs = [
           ...spec.args,
           "--new-window",
           "--no-first-run",
           "--no-default-browser-check",
-          safeStartUrl,
+          effectiveStartUrl,
         ];
 
-        const executablePath =
-          this.configuredBrowserExecutablePath ?? resolveDefaultBrowserExecutablePath();
         const child = await this.spawnBrowser(executablePath, launchArgs, spec.env);
         let windowFit: WindowFitWatcher | undefined;
         try {

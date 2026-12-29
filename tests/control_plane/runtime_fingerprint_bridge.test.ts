@@ -472,4 +472,62 @@ describe("Nyxium Bot-Check Prevention & Runtime Fingerprint Bridge", () => {
     expect(fragSnap.localProxyUrl.startsWith("http://127.0.0.1:")).toBe(true);
     expect(calls[1]?.args).toContain(`--proxy-server=${fragSnap.localProxyUrl}`);
   });
+
+  test("launchProfile defaults to sibling welcome.html with profile query metadata while blocking external file:// startUrl", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-welcome-"));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const engineDir = path.join(tmpDir, "engine");
+    const bareDir = path.join(tmpDir, "bare");
+    fs.mkdirSync(engineDir, { recursive: true });
+    fs.mkdirSync(bareDir, { recursive: true });
+    const exeWithWelcome = path.join(engineDir, "nyxium.exe");
+    const exeWithoutWelcome = path.join(bareDir, "nyxium.exe");
+    const welcomeFile = path.join(engineDir, "welcome.html");
+    fs.writeFileSync(exeWithWelcome, "stub", "utf8");
+    fs.writeFileSync(exeWithoutWelcome, "stub", "utf8");
+    fs.writeFileSync(welcomeFile, "<!doctype html><title>Nyxium</title>", "utf8");
+
+    const profile = createNyxiumProfilePreset({
+      id: "welcome_prof_01",
+      name: "Welcome Profile",
+      os: "windows",
+      countryCode: "US",
+    });
+    const store = new ProfileStore(path.join(tmpDir, "store.sqlite"));
+    cleanups.push(() => store.close());
+    store.upsertProfile(profile, "create");
+
+    const spawnedArgs: string[][] = [];
+    const orch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot: path.join(tmpDir, "profiles"),
+      browserExecutablePath: exeWithWelcome,
+      spawnBrowser: async (_exe, args) => {
+        spawnedArgs.push([...args]);
+        return { pid: 57000 + spawnedArgs.length, stop: async () => undefined };
+      },
+    });
+    cleanups.push(() => orch.stopAll());
+
+    await orch.launchProfile(profile.id);
+    const firstUrl = spawnedArgs[0]?.[spawnedArgs[0].length - 1] ?? "";
+    expect(firstUrl.startsWith("file:///")).toBe(true);
+    expect(firstUrl).toContain("/welcome.html?profile=welcome_prof_01");
+    expect(firstUrl).toContain("os=windows");
+    expect(firstUrl).toContain(`gpu=${encodeURIComponent(profile.fingerprint.gpuAnchor)}`);
+    expect(firstUrl).toContain(`noise=${encodeURIComponent(profile.fingerprint.noiseStrategy)}`);
+    expect(firstUrl).toContain(`webrtc=${encodeURIComponent(profile.fingerprint.webrtcPolicy)}`);
+    expect(firstUrl).toMatch(/switches=\d+/);
+    await orch.stopProfile(profile.id);
+
+    await expect(orch.launchProfile(profile.id, "file:///C:/Windows/win.ini")).rejects.toThrow(
+      /Unsupported startUrl scheme/
+    );
+
+    orch.setBrowserExecutablePath(exeWithoutWelcome);
+    await orch.launchProfile(profile.id);
+    const fallbackUrl = spawnedArgs[1]?.[spawnedArgs[1].length - 1] ?? "";
+    expect(fallbackUrl).toBe("chrome://newtab");
+  });
 });
