@@ -128,9 +128,10 @@ describe("Task 1: Core Privacy Engine (URL Stripper, CNAME Uncloaking, Schema & 
       strippedCount: 3,
     });
 
-    const clean = sanitizeNavigationUrl("https://example.com/search?q=nyxium&page=2");
+    const clean = sanitizeNavigationUrl("https://example.com/search?q=nyxium&page=2&si=keep_me");
+    expect(TRACKING_QUERY_PARAMS.has("si")).toBe(false);
     expect(clean).toEqual({
-      url: "https://example.com/search?q=nyxium&page=2",
+      url: "https://example.com/search?q=nyxium&page=2&si=keep_me",
       strippedCount: 0,
     });
   });

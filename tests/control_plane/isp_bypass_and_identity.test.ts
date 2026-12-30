@@ -15,7 +15,7 @@ import {
   DIRECT_RELAY_TRUSTED_BYPASS_PATTERNS,
   IspBypassState,
   buildDnsWireQuery,
-  parseDnsWireResponse,
+  parseDnsWireResponseWithTtl,
   parseDnsWireResponseIps,
   resolveHostViaDoh,
   shouldBypassTlsFragment,
@@ -462,7 +462,7 @@ describe("Nyxium Task 10: Profile ID Optimization, New Identity & Live ISP Bypas
       queryBuf.subarray(12),
       Buffer.from([0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x78, 0x00, 0x04, 93, 184, 216, 34]),
     ]);
-    const parsed = parseDnsWireResponse(respBuf);
+    const parsed = parseDnsWireResponseWithTtl(respBuf);
     expect(parsed.minTtlSeconds).toBe(120);
 
     const state = new IspBypassState({

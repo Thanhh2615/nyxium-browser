@@ -10,7 +10,6 @@ export const TRACKING_QUERY_PARAMS: ReadonlySet<string> = new Set([
   "mc_eid",
   "mc_cid",
   "igshid",
-  "si",
   "yclid",
   "ttclid",
   "twclid",

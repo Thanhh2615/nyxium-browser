@@ -83,19 +83,52 @@ const UTM_PARAMS: readonly string[] = [
 const COOKIE_BANNER_CSS =
   "#onetrust-banner-sdk, .onetrust-pc-dark-filter, #CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay, .qc-cmp2-container, .fc-consent-root, #didomi-host, .cc-window, #cookie-banner, .cookie-banner, [aria-label*=\"cookie\" i][role=\"dialog\"] { display: none !important; visibility: hidden !important; pointer-events: none !important; }";
 
+/**
+ * Auth, search, and anti-bot challenge origins excluded from MAIN-world
+ * popup scripts and cosmetic CSS so BotGuard / Turnstile never observe
+ * unnecessary extension footprints on clean login or verification flows.
+ */
+const ANTI_BOT_EXCLUDE_MATCHES: readonly string[] = [
+  "*://*.google.com/*",
+  "*://*.gstatic.com/*",
+  "*://*.recaptcha.net/*",
+  "*://challenges.cloudflare.com/*",
+  "*://login.microsoftonline.com/*",
+  "*://appleid.apple.com/*",
+];
+
+const VAST_SURROGATE_PATTERNS: readonly string[] = ["*/vast*.xml", "*/vmap*.xml"];
+const AD_SCRIPT_SURROGATE_PATTERNS: readonly string[] = [
+  "*/adsbygoogle.js",
+  "*/gpt/pubads_impl*",
+  "*/prebid*.js",
+  "*/outbrain.js",
+];
+
+// Chromium-verified 1054-byte spec-valid 16x16 H.264 Baseline I_PCM (0.05s) blank MP4.
+// Plays cleanly through loadedmetadata -> canplay -> ended so pre-roll video players advance without deadlock.
+const NOOP_MP4_BASE64 =
+  "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAGSbWRhdAAAAYZliIQIaBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAAAAJsbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAADIAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAfh0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAADIAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAGUbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAD6AAAADJVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABP21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAP9zdGJsAAAAg3N0c2QAAAAAAAAAAQAAAHNhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAAHWF2Y0MBQsAK/+EABmdCwAr7yAEABGjOOIAAAAAYc3R0cwAAAAAAAAABAAAAAQAAADIAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAQAAAAEAAAAYc3RzegAAAAAAAAAAAAAAAQAAAYoAAAAUc3RjbwAAAAAAAAABAAAAKA==";
+const NOOP_VAST_XML = '<?xml version="1.0" encoding="UTF-8"?><VAST version="3.0"/>\n';
+const NOOP_JS = '"use strict";\n';
+
 interface DnrRule {
   id: number;
   priority: number;
   action:
     | {
         type: "redirect";
-        redirect: {
-          transform: {
-            queryTransform: {
-              removeParams: string[];
+        redirect:
+          | {
+              transform: {
+                queryTransform: {
+                  removeParams: string[];
+                };
+              };
+            }
+          | {
+              extensionPath: string;
             };
-          };
-        };
       }
     | {
         type: "upgradeScheme";
@@ -203,6 +236,51 @@ function buildDnrRules(profile: NyxiumProfile): DnrRule[] {
       });
       nextRuleId += 1;
     }
+
+    // Surrogate redirects (priority 10-12 > block priority 3-5) prevent video/VAST/SDK deadlocks
+    // generically across HTML5/HLS players without site-specific hardcoding.
+    if (requestDomains.length > 0) {
+      rules.push({
+        id: nextRuleId,
+        priority: 10,
+        action: { type: "redirect", redirect: { extensionPath: "/surrogates/noop.mp4" } },
+        condition: {
+          requestDomains,
+          domainType: "thirdParty",
+          excludedRequestDomains: [...EXCLUDED_LOOPBACK_DOMAINS],
+          resourceTypes: ["media"],
+        },
+      });
+      nextRuleId += 1;
+    }
+    for (const vastPattern of VAST_SURROGATE_PATTERNS) {
+      rules.push({
+        id: nextRuleId,
+        priority: 11,
+        action: { type: "redirect", redirect: { extensionPath: "/surrogates/noop.xml" } },
+        condition: {
+          urlFilter: vastPattern,
+          domainType: "thirdParty",
+          excludedRequestDomains: [...EXCLUDED_LOOPBACK_DOMAINS],
+          resourceTypes: ["xmlhttprequest", "other", "sub_frame"],
+        },
+      });
+      nextRuleId += 1;
+    }
+    for (const scriptPattern of AD_SCRIPT_SURROGATE_PATTERNS) {
+      rules.push({
+        id: nextRuleId,
+        priority: 12,
+        action: { type: "redirect", redirect: { extensionPath: "/surrogates/noop.js" } },
+        condition: {
+          urlFilter: scriptPattern,
+          domainType: "thirdParty",
+          excludedRequestDomains: [...EXCLUDED_LOOPBACK_DOMAINS],
+          resourceTypes: ["script"],
+        },
+      });
+      nextRuleId += 1;
+    }
   }
   return rules;
 }
@@ -244,10 +322,12 @@ function buildAntiPopupMainScript(profile: NyxiumProfile): string {
 
   if (typeof Function === "function" && Function.prototype && typeof Function.prototype.toString === "function") {
     var nativeFnToString = Function.prototype.toString;
-    var patchedFnToString = function toString() {
-      if (maskedToString.has(this)) return maskedToString.get(this);
-      return nativeFnToString.apply(this, arguments);
-    };
+    var patchedFnToString = ({
+      toString() {
+        if (maskedToString.has(this)) return maskedToString.get(this);
+        return nativeFnToString.apply(this, arguments);
+      }
+    }).toString;
     maskNative(patchedFnToString, nativeFnToString);
     try {
       Function.prototype.toString = patchedFnToString;
@@ -458,65 +538,74 @@ function buildAntiPopupMainScript(profile: NyxiumProfile): string {
 
   if (typeof window.open === "function") {
     var nativeOpen = window.open;
-    window.open = maskNative(function open(url, target, features) {
-      var rawParsed = parseTargetUrl(url);
-      var unwrapped = unwrapTrampolineUrl(rawParsed);
-      var parsedDest = unwrapped.url;
-      var isTrampoline = unwrapped.isTrampoline;
-      if (!parsedDest) {
-        var blankGestureFresh = (Date.now() - lastGestureAt) <= 1500;
-        if (strictCrossOrigin || !blankGestureFresh || gesturePopups >= 1 || !lastClickWasExplicitControl) {
+    var wrappedOpen = ({
+      open() {
+        var url = arguments[0];
+        var target = arguments[1];
+        var features = arguments[2];
+        var rawParsed = parseTargetUrl(url);
+        var unwrapped = unwrapTrampolineUrl(rawParsed);
+        var parsedDest = unwrapped.url;
+        var isTrampoline = unwrapped.isTrampoline;
+        if (!parsedDest) {
+          var blankGestureFresh = (Date.now() - lastGestureAt) <= 1500;
+          if (strictCrossOrigin || !blankGestureFresh || gesturePopups >= 1 || !lastClickWasExplicitControl) {
+            return null;
+          }
+          gesturePopups += 1;
+          return nativeOpen.apply(window, arguments);
+        }
+        var destHost = String(parsedDest.hostname || "").toLowerCase();
+        if (destHost && !isLoopbackHost(destHost) && hostInSet(destHost, blockedSet)) {
           return null;
         }
-        gesturePopups += 1;
+        if (!isAllowedOriginUrl(parsedDest)) {
+          var gestureFresh = (Date.now() - lastGestureAt) <= 1500;
+          var explicitAnchorMatch = lastClickAnchorHost === destHost && gestureFresh;
+          if ((strictCrossOrigin || isTrampoline) && !explicitAnchorMatch) {
+            return null;
+          }
+          if (!gestureFresh || gesturePopups >= 1 || (!lastClickWasExplicitControl && !explicitAnchorMatch)) {
+            return null;
+          }
+          gesturePopups += 1;
+        }
         return nativeOpen.call(window, url, target, features);
       }
-      var destHost = String(parsedDest.hostname || "").toLowerCase();
-      if (destHost && !isLoopbackHost(destHost) && hostInSet(destHost, blockedSet)) {
-        return null;
-      }
-      if (!isAllowedOriginUrl(parsedDest)) {
-        var gestureFresh = (Date.now() - lastGestureAt) <= 1500;
-        var explicitAnchorMatch = lastClickAnchorHost === destHost && gestureFresh;
-        if ((strictCrossOrigin || isTrampoline) && !explicitAnchorMatch) {
-          return null;
-        }
-        if (!gestureFresh || gesturePopups >= 1 || (!lastClickWasExplicitControl && !explicitAnchorMatch)) {
-          return null;
-        }
-        gesturePopups += 1;
-      }
-      return nativeOpen.call(window, url, target, features);
-    }, nativeOpen);
+    }).open;
+    window.open = maskNative(wrappedOpen, nativeOpen);
   }
 
   if (typeof HTMLAnchorElement === "function" && HTMLAnchorElement.prototype && typeof HTMLAnchorElement.prototype.click === "function") {
     var nativeAnchorClick = HTMLAnchorElement.prototype.click;
-    HTMLAnchorElement.prototype.click = maskNative(function click() {
-      var href = this.href || (typeof this.getAttribute === "function" ? this.getAttribute("href") : "");
-      var targetAttr = this.target || (typeof this.getAttribute === "function" ? this.getAttribute("target") : "");
-      var opensNewCtx = isNewContextTarget(this, targetAttr);
-      var unwrappedDest = unwrapTrampolineUrl(parseTargetUrl(href));
-      var parsedDest = unwrappedDest.url;
-      var destHost = parsedDest ? String(parsedDest.hostname || "").toLowerCase() : "";
-      var detached = (typeof document.contains === "function") ? !document.contains(this) : false;
-      var offscreen = false;
-      try {
-        if (!detached && typeof this.getBoundingClientRect === "function") {
-          var r = this.getBoundingClientRect();
-          offscreen = r.right < 0 || r.bottom < 0;
+    var wrappedAnchorClick = ({
+      click() {
+        var href = this.href || (typeof this.getAttribute === "function" ? this.getAttribute("href") : "");
+        var targetAttr = this.target || (typeof this.getAttribute === "function" ? this.getAttribute("target") : "");
+        var opensNewCtx = isNewContextTarget(this, targetAttr);
+        var unwrappedDest = unwrapTrampolineUrl(parseTargetUrl(href));
+        var parsedDest = unwrappedDest.url;
+        var destHost = parsedDest ? String(parsedDest.hostname || "").toLowerCase() : "";
+        var detached = (typeof document.contains === "function") ? !document.contains(this) : false;
+        var offscreen = false;
+        try {
+          if (!detached && typeof this.getBoundingClientRect === "function") {
+            var r = this.getBoundingClientRect();
+            offscreen = r.right < 0 || r.bottom < 0;
+          }
+        } catch (_) {}
+        if (destHost && !isLoopbackHost(destHost)) {
+          if (hostInSet(destHost, popunderSet) || (opensNewCtx && hostInSet(destHost, blockedSet))) {
+            return;
+          }
+          if ((detached || offscreen) && opensNewCtx && !isAllowedOriginUrl(parsedDest)) {
+            return;
+          }
         }
-      } catch (_) {}
-      if (destHost && !isLoopbackHost(destHost)) {
-        if (hostInSet(destHost, popunderSet) || (opensNewCtx && hostInSet(destHost, blockedSet))) {
-          return;
-        }
-        if ((detached || offscreen) && opensNewCtx && !isAllowedOriginUrl(parsedDest)) {
-          return;
-        }
+        return nativeAnchorClick.apply(this, arguments);
       }
-      return nativeAnchorClick.apply(this, arguments);
-    }, nativeAnchorClick);
+    }).click;
+    HTMLAnchorElement.prototype.click = maskNative(wrappedAnchorClick, nativeAnchorClick);
   }
 
   function stripBlockedMetaRefresh() {
@@ -690,6 +779,7 @@ export function buildProfilePrivacyExtension(
   const hasJsPayload = userScripts.some((s) => s.enabled) || zapperRules.length > 0;
   const contentScripts: Array<{
     matches: string[];
+    exclude_matches?: string[];
     css?: string[];
     js?: string[];
     world?: "MAIN" | "ISOLATED";
@@ -712,16 +802,23 @@ export function buildProfilePrivacyExtension(
   }
 
   const adCssPath = path.join(extDir, "ad_cosmetics.css");
+  const surrogatesDir = path.join(extDir, "surrogates");
   if (profile.policy.adBlockEnabled) {
     fs.writeFileSync(adCssPath, `${buildAdCosmeticCss(profile.policy.adBlockLevel)}\n`, "utf8");
+    fs.mkdirSync(surrogatesDir, { recursive: true });
+    fs.writeFileSync(path.join(surrogatesDir, "noop.mp4"), Buffer.from(NOOP_MP4_BASE64, "base64"));
+    fs.writeFileSync(path.join(surrogatesDir, "noop.xml"), NOOP_VAST_XML, "utf8");
+    fs.writeFileSync(path.join(surrogatesDir, "noop.js"), NOOP_JS, "utf8");
     contentScripts.push({
       matches: ["http://*/*", "https://*/*"],
+      exclude_matches: [...ANTI_BOT_EXCLUDE_MATCHES],
       css: ["ad_cosmetics.css"],
       run_at: "document_start",
       all_frames: true,
     });
-  } else if (fs.existsSync(adCssPath)) {
-    fs.rmSync(adCssPath, { force: true });
+  } else {
+    if (fs.existsSync(adCssPath)) fs.rmSync(adCssPath, { force: true });
+    if (fs.existsSync(surrogatesDir)) fs.rmSync(surrogatesDir, { recursive: true, force: true });
   }
 
   const antiPopupPath = path.join(extDir, "anti_popup_main.js");
@@ -729,6 +826,7 @@ export function buildProfilePrivacyExtension(
     fs.writeFileSync(antiPopupPath, buildAntiPopupMainScript(profile), "utf8");
     contentScripts.push({
       matches: ["http://*/*", "https://*/*"],
+      exclude_matches: [...ANTI_BOT_EXCLUDE_MATCHES],
       js: ["anti_popup_main.js"],
       world: "MAIN",
       run_at: "document_start",
@@ -763,6 +861,15 @@ export function buildProfilePrivacyExtension(
       ],
     },
   };
+  if (profile.policy.adBlockEnabled) {
+    manifest.web_accessible_resources = [
+      {
+        resources: ["surrogates/*"],
+        matches: ["http://*/*", "https://*/*"],
+        use_dynamic_url: true,
+      },
+    ];
+  }
   if (contentScripts.length > 0) {
     manifest.content_scripts = contentScripts;
   }

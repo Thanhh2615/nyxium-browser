@@ -217,8 +217,11 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
     expect(dnrOff).toEqual([]);
     const manifestOff = JSON.parse(fs.readFileSync(path.join(extDirOff, "manifest.json"), "utf8")) as {
       content_scripts?: unknown[];
+      web_accessible_resources?: unknown[];
     };
     expect(manifestOff.content_scripts).toBeUndefined();
+    expect(manifestOff.web_accessible_resources).toBeUndefined();
+    expect(fs.existsSync(path.join(extDirOff, "surrogates"))).toBe(false);
     expect(fs.existsSync(path.join(extDirOff, "cookie_banners.css"))).toBe(false);
     expect(fs.existsSync(path.join(extDirOff, "ad_cosmetics.css"))).toBe(false);
     expect(fs.existsSync(path.join(extDirOff, "anti_popup_main.js"))).toBe(false);
@@ -247,18 +250,42 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
 
     const extDir = buildProfilePrivacyExtension(userDataDir, profile, [], []);
     const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8")) as {
-      content_scripts?: Array<{ js?: string[]; css?: string[]; world?: string; run_at?: string; all_frames?: boolean }>;
+      content_scripts?: Array<{
+        js?: string[];
+        css?: string[];
+        exclude_matches?: string[];
+        world?: string;
+        run_at?: string;
+        all_frames?: boolean;
+      }>;
+      web_accessible_resources?: Array<{
+        resources: string[];
+        matches: string[];
+        use_dynamic_url?: boolean;
+      }>;
     };
-    expect(manifest.content_scripts?.some((cs) => cs.css?.includes("ad_cosmetics.css") && cs.run_at === "document_start")).toBe(true);
-    expect(
-      manifest.content_scripts?.some(
-        (cs) => cs.js?.includes("anti_popup_main.js") && cs.world === "MAIN" && cs.run_at === "document_start" && cs.all_frames === true
-      )
-    ).toBe(true);
+    const adCssEntry = manifest.content_scripts?.find((cs) => cs.css?.includes("ad_cosmetics.css") && cs.run_at === "document_start");
+    const antiPopupEntry = manifest.content_scripts?.find(
+      (cs) => cs.js?.includes("anti_popup_main.js") && cs.world === "MAIN" && cs.run_at === "document_start" && cs.all_frames === true
+    );
+    expect(adCssEntry).toBeDefined();
+    expect(antiPopupEntry).toBeDefined();
+    expect(adCssEntry?.exclude_matches).toContain("*://*.google.com/*");
+    expect(antiPopupEntry?.exclude_matches).toContain("*://*.google.com/*");
+    expect(antiPopupEntry?.exclude_matches).toContain("*://challenges.cloudflare.com/*");
+    expect(manifest.web_accessible_resources?.[0]?.resources).toContain("surrogates/*");
+    expect(manifest.web_accessible_resources?.[0]?.use_dynamic_url).toBe(true);
+
+    const noopMp4 = fs.readFileSync(path.join(extDir, "surrogates", "noop.mp4"));
+    expect(noopMp4.length).toBeGreaterThan(100);
+    expect(noopMp4.subarray(4, 8).toString("ascii")).toBe("ftyp");
+    expect(fs.readFileSync(path.join(extDir, "surrogates", "noop.xml"), "utf8")).toContain("<VAST");
+    expect(fs.readFileSync(path.join(extDir, "surrogates", "noop.js"), "utf8")).toContain("use strict");
 
     const dnr = JSON.parse(fs.readFileSync(path.join(extDir, "dnr_rules.json"), "utf8")) as Array<{
       id: number;
-      action: { type: string };
+      priority: number;
+      action: { type: string; redirect?: { extensionPath?: string } };
       condition: {
         urlFilter?: string;
         domainType?: string;
@@ -267,6 +294,13 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
         resourceTypes?: string[];
       };
     }>;
+    const mediaSurrogateRule = dnr.find((r) => r.action.redirect?.extensionPath === "/surrogates/noop.mp4");
+    const vastSurrogateRule = dnr.find((r) => r.action.redirect?.extensionPath === "/surrogates/noop.xml");
+    const scriptSurrogateRule = dnr.find((r) => r.action.redirect?.extensionPath === "/surrogates/noop.js");
+    expect(mediaSurrogateRule?.priority).toBeGreaterThan(9);
+    expect(mediaSurrogateRule?.condition.resourceTypes).toEqual(["media"]);
+    expect(vastSurrogateRule?.priority).toBeGreaterThan(9);
+    expect(scriptSurrogateRule?.priority).toBeGreaterThan(9);
     const subRule = dnr.find((r) => r.id === 3);
     const mainRule = dnr.find((r) => r.id === 4);
     const pathRules = dnr.filter((r) => r.id >= 5);
@@ -410,8 +444,13 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
     };
 
     const strictEnv = runSandbox(antiJs, false);
-    // Function.prototype.toString masked to native source
+    // Function.prototype.toString masked to native source and wrappers remain non-constructible with exact length
     expect(strictEnv.toStringOf(strictEnv.open)).toBe(strictEnv.nativeOpenStr);
+    expect("prototype" in strictEnv.open).toBe(false);
+    expect(strictEnv.open.length).toBe(0);
+    expect("prototype" in strictEnv.FakeAnchor.prototype.click).toBe(false);
+    expect(strictEnv.FakeAnchor.prototype.click.length).toBe(0);
+    expect("prototype" in Function.prototype.toString).toBe(false);
     // Blocked ad/popunder domain, about:blank, empty URL, non-login github.com path
     expect(strictEnv.open("https://popads.net/pop", "_blank")).toBeNull();
     expect(strictEnv.open("about:blank", "_blank")).toBeNull();

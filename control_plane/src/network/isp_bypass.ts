@@ -56,6 +56,9 @@ export function shouldBypassTlsFragment(host: string): boolean {
 export interface DnsResolutionResult {
   ips: string[];
   cnames: string[];
+}
+
+export interface DnsResolutionResultWithTtl extends DnsResolutionResult {
   minTtlSeconds?: number | undefined;
 }
 
@@ -204,7 +207,7 @@ function formatIpv6Bytes(bytes: Buffer): string {
   return groups.join(":");
 }
 
-export function parseDnsWireResponse(packet: Buffer): DnsResolutionResult {
+export function parseDnsWireResponseWithTtl(packet: Buffer): DnsResolutionResultWithTtl {
   if (packet.length < 12) return { ips: [], cnames: [] };
   const qdcount = packet.readUInt16BE(4);
   const ancount = packet.readUInt16BE(6);
@@ -286,11 +289,16 @@ export function parseDnsWireResponse(packet: Buffer): DnsResolutionResult {
   };
 }
 
+export function parseDnsWireResponse(packet: Buffer): DnsResolutionResult {
+  const { ips, cnames } = parseDnsWireResponseWithTtl(packet);
+  return { ips, cnames };
+}
+
 export function parseDnsWireResponseIps(packet: Buffer): string[] {
   return parseDnsWireResponse(packet).ips;
 }
 
-export function parseDnsJsonResponse(payload: unknown): DnsResolutionResult {
+export function parseDnsJsonResponseWithTtl(payload: unknown): DnsResolutionResultWithTtl {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
     return { ips: [], cnames: [] };
   }
@@ -334,13 +342,18 @@ export function parseDnsJsonResponse(payload: unknown): DnsResolutionResult {
   };
 }
 
+export function parseDnsJsonResponse(payload: unknown): DnsResolutionResult {
+  const { ips, cnames } = parseDnsJsonResponseWithTtl(payload);
+  return { ips, cnames };
+}
+
 async function queryDohRecordDetailed(
   hostname: string,
   qtype: 1 | 28,
   endpointUrl: string,
   fetchFn: typeof fetch,
   timeoutMs: number
-): Promise<DnsResolutionResult> {
+): Promise<DnsResolutionResultWithTtl> {
   const wire = buildDnsWireQuery(hostname, qtype);
   const b64Url = wire
     .toString("base64")
@@ -367,10 +380,10 @@ async function queryDohRecordDetailed(
     const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
     if (contentType.includes("json")) {
       const jsonBody: unknown = await res.json();
-      return parseDnsJsonResponse(jsonBody);
+      return parseDnsJsonResponseWithTtl(jsonBody);
     }
     const buf = Buffer.from(new Uint8Array(await res.arrayBuffer()));
-    return parseDnsWireResponse(buf);
+    return parseDnsWireResponseWithTtl(buf);
   } finally {
     clearTimeout(timer);
   }
@@ -380,7 +393,7 @@ export async function resolveHostViaDohDetailed(
   hostname: string,
   endpointUrl: string,
   opts: DohResolveOptions = {}
-): Promise<DnsResolutionResult> {
+): Promise<DnsResolutionResultWithTtl> {
   const bare = hostname.trim().replace(/^\[|\]$/g, "");
   if (net.isIP(bare) !== 0) return { ips: [bare], cnames: [] };
 
@@ -556,7 +569,7 @@ export class IspBypassState {
           expiresAt: Date.now() + ttlMs,
         });
       }
-      return detailed;
+      return { ips: detailed.ips, cnames: detailed.cnames };
     })();
 
     this.inFlight.set(cacheKey, queryPromise);
