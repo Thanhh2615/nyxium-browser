@@ -284,17 +284,13 @@ export const DASHBOARD_PARITY_SCRIPT_BODY = `
 
       document.getElementById("btn-agent-refresh").onclick = () => renderAgentView();
       document.getElementById("btn-agent-copy-config").onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(document.getElementById("agent-mcp-config").value);
-          notify("Đã sao chép cấu hình MCP");
-        } catch (_) { notify("Không thể sao chép vào clipboard", true); }
+        const ok = await copyToClipboard(document.getElementById("agent-mcp-config").value);
+        notify(ok ? "Đã sao chép cấu hình MCP" : "Không thể sao chép vào clipboard", !ok);
       };
       document.getElementById("btn-agent-copy-http").onclick = async () => {
         if (!lastMcpInfo) return;
-        try {
-          await navigator.clipboard.writeText(lastMcpInfo.httpUrl);
-          notify("Đã sao chép " + lastMcpInfo.httpUrl);
-        } catch (_) { notify("Không thể sao chép vào clipboard", true); }
+        const ok = await copyToClipboard(lastMcpInfo.httpUrl);
+        notify(ok ? ("Đã sao chép " + lastMcpInfo.httpUrl) : "Không thể sao chép vào clipboard", !ok);
       };
       document.getElementById("btn-agent-sec-save").onclick = async () => {
         const name = document.getElementById("agent-sec-name").value.trim();
@@ -1141,7 +1137,7 @@ export const DASHBOARD_PARITY_SCRIPT_BODY = `
             const out = document.getElementById("dev-local-key-out");
             out.className = "banner-result mono show ok";
             out.textContent = "OpenAPI " + doc.openapi + " (" + Object.keys(doc.paths || {}).length + " endpoints) — Đã sao chép URL " + location.origin + "/openapi.json";
-            try { await navigator.clipboard.writeText(location.origin + "/openapi.json"); } catch (_) {}
+            await copyToClipboard(location.origin + "/openapi.json");
           } catch (err) { notify(err.message, true); }
         };
       }

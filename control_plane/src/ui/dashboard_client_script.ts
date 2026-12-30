@@ -141,7 +141,6 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       let updatesStatusCache = null;
       let updatesDownloadTimer = null;
       let updatesRefreshInFlight = false;
-      let desktopAppVersion = "1.1.7";
 
       const elCmdBackdrop = document.getElementById("command-palette");
       const elCmdInput = document.getElementById("cmd-input");
@@ -182,7 +181,12 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
-        const data = await res.json();
+        let data = null;
+        try {
+          data = await res.json();
+        } catch (_) {
+          data = null;
+        }
         if (!res.ok) {
           throw new Error((data && data.error && data.error.message) || ("HTTP " + res.status));
         }
@@ -745,8 +749,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
             const btnDel = el("button", "btn sm danger", "Xóa");
             btnDel.type = "button";
             btnDel.onclick = async () => {
-              await api("/api/proxy-pool/" + encodeURIComponent(item.id), "DELETE");
-              await renderProxyWorkbench();
+              try {
+                await api("/api/proxy-pool/" + encodeURIComponent(item.id), "DELETE");
+                await renderProxyWorkbench();
+              } catch (e) { notify(e.message, true); }
             };
             rowAct.append(btnChk, btnDel);
             td4.appendChild(rowAct);
@@ -1355,7 +1361,6 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
 
       function applyAppVersionLabels(appVer, engVer, engTag) {
         if (appVer) {
-          desktopAppVersion = appVer;
           const verStr = appVer.charAt(0).toLowerCase() === "v" ? appVer : ("v" + appVer);
           const sideVer = document.getElementById("app-version-label");
           const stDesk = document.getElementById("st-desktop-ver");
@@ -2097,7 +2102,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
                 try {
                   const res = await api("/api/profiles/" + encodeURIComponent(p.id) + "/totp", "GET");
                   totpBtn.textContent = res.code + " (" + res.secondsRemaining + "s)";
-                  try { await navigator.clipboard.writeText(res.code); } catch (_) {}
+                  await copyToClipboard(res.code);
                   notify("2FA " + p.name + ": " + res.code + " (còn " + res.secondsRemaining + "s)");
                 } catch (err) { notify(err.message, true); }
               };
@@ -2170,7 +2175,13 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
                       tlsFragmentEnabled: fragEnabled,
                       tlsFragmentSize: fragSize,
                     });
-                    notify("DoH " + p.name + ": " + dohLabel(r.ispBypass.dohMode) + (r.hotApplied ? " (nóng)" : ""));
+                    notify(
+                      "DoH " +
+                        p.name +
+                        ": " +
+                        dohLabel(r.ispBypass.dohMode) +
+                        (r.hotApplied ? " (nóng)" : (p.running ? " (mở lại hồ sơ để áp dụng)" : ""))
+                    );
                     await refresh();
                   } catch (err) { notify(err.message, true); }
                 };
@@ -2190,7 +2201,12 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
                 tlsFragmentEnabled: !fragEnabled,
                 tlsFragmentSize: fragSize,
               });
-              notify((r.ispBypass.tlsFragmentEnabled ? "Đã bật" : "Đã tắt") + " phân mảnh SNI cho " + p.name + (r.hotApplied ? " (nóng)" : ""));
+              notify(
+                (r.ispBypass.tlsFragmentEnabled ? "Đã bật" : "Đã tắt") +
+                  " phân mảnh SNI cho " +
+                  p.name +
+                  (r.hotApplied ? " (nóng)" : (p.running ? " (mở lại hồ sơ để áp dụng)" : ""))
+              );
               await refresh();
             } catch (err) { notify(err.message, true); }
           };
@@ -2272,12 +2288,15 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
               mTier.onclick = async () => {
                 closePopover();
                 try {
-                  await api("/api/profiles/" + encodeURIComponent(p.id) + "/adblock", "POST", {
+                  const res = await api("/api/profiles/" + encodeURIComponent(p.id) + "/adblock", "POST", {
                     enabled: adEnabled,
                     level: nextLevel,
                     customDomains: p.policy.adBlockCustomDomains || [],
                   });
-                  notify("Đã đổi mức Nyxium Shield sang " + nextLevel);
+                  const tierNote = res.hotApplied
+                    ? (res.extensionReloadRequired ? " (Relay nóng — mở lại hồ sơ để đồng bộ DNR/CSS)" : " (nóng)")
+                    : (res.extensionReloadRequired ? " (mở lại hồ sơ để áp dụng)" : "");
+                  notify("Đã đổi mức Nyxium Shield sang " + nextLevel + tierNote);
                   await refresh();
                 } catch (err) { notify(err.message, true); }
               };
@@ -2708,20 +2727,26 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         renderRoster();
       };
       document.getElementById("btn-bulk-launch").onclick = async () => {
+        let ok = 0;
+        let failed = 0;
         for (const id of Array.from(selectedIds)) {
-          try { await api("/api/profiles/" + encodeURIComponent(id) + "/launch", "POST", {}); } catch (_) {}
+          try { await api("/api/profiles/" + encodeURIComponent(id) + "/launch", "POST", {}); ok += 1; } catch (_) { failed += 1; }
         }
-        notify("Đã gửi lệnh mở cho " + selectedIds.size + " hồ sơ");
+        notify(failed > 0 ? ("Đã mở " + ok + " hồ sơ (" + failed + " lỗi)") : ("Đã gửi lệnh mở cho " + ok + " hồ sơ"), failed > 0 && ok === 0);
         await refresh();
       };
       document.getElementById("btn-bulk-stop").onclick = async () => {
+        let ok = 0;
+        let failed = 0;
         for (const id of Array.from(selectedIds)) {
-          try { await api("/api/profiles/" + encodeURIComponent(id) + "/stop", "POST", {}); } catch (_) {}
+          try { await api("/api/profiles/" + encodeURIComponent(id) + "/stop", "POST", {}); ok += 1; } catch (_) { failed += 1; }
         }
-        notify("Đã dừng các hồ sơ đã chọn");
+        notify(failed > 0 ? ("Đã dừng " + ok + " hồ sơ (" + failed + " lỗi)") : "Đã dừng các hồ sơ đã chọn", failed > 0 && ok === 0);
         await refresh();
       };
       document.getElementById("btn-bulk-shield").onclick = async () => {
+        let ok = 0;
+        let failed = 0;
         for (const id of Array.from(selectedIds)) {
           const p = profiles.find((x) => x.id === id);
           if (!p) continue;
@@ -2731,12 +2756,15 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
               level: p.policy.adBlockLevel || "standard",
               customDomains: p.policy.adBlockCustomDomains || [],
             });
-          } catch (_) {}
+            ok += 1;
+          } catch (_) { failed += 1; }
         }
-        notify("Đã bật Nyxium Shield cho các hồ sơ đã chọn");
+        notify(failed > 0 ? ("Đã bật Shield cho " + ok + " hồ sơ (" + failed + " lỗi)") : "Đã bật Nyxium Shield cho các hồ sơ đã chọn", failed > 0 && ok === 0);
         await refresh();
       };
       document.getElementById("btn-bulk-doh").onclick = async () => {
+        let ok = 0;
+        let failed = 0;
         for (const id of Array.from(selectedIds)) {
           const p = profiles.find((x) => x.id === id);
           if (!p) continue;
@@ -2747,9 +2775,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
               tlsFragmentEnabled: p.policy.tlsFragmentEnabled,
               tlsFragmentSize: p.policy.tlsFragmentSize || 2,
             });
-          } catch (_) {}
+            ok += 1;
+          } catch (_) { failed += 1; }
         }
-        notify("Đã bật DoH 1.1.1.1 cho các hồ sơ đã chọn");
+        notify(failed > 0 ? ("Đã bật DoH cho " + ok + " hồ sơ (" + failed + " lỗi)") : "Đã bật DoH 1.1.1.1 cho các hồ sơ đã chọn", failed > 0 && ok === 0);
         await refresh();
       };
 
@@ -2820,8 +2849,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
             const btnDel = el("button", "btn sm danger", "Xóa");
             btnDel.type = "button";
             btnDel.onclick = async () => {
-              await api("/api/profiles/" + encodeURIComponent(profileId) + "/zapper-rules/" + encodeURIComponent(zr.id), "DELETE");
-              await refreshDrawerExtensions(profileId);
+              try {
+                await api("/api/profiles/" + encodeURIComponent(profileId) + "/zapper-rules/" + encodeURIComponent(zr.id), "DELETE");
+                await refreshDrawerExtensions(profileId);
+              } catch (e) { notify(e.message, true); }
             };
             row.appendChild(btnDel);
             zHost.appendChild(row);
@@ -2832,8 +2863,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
             const btnDel = el("button", "btn sm danger", "Xóa");
             btnDel.type = "button";
             btnDel.onclick = async () => {
-              await api("/api/profiles/" + encodeURIComponent(profileId) + "/userscripts/" + encodeURIComponent(us.id), "DELETE");
-              await refreshDrawerExtensions(profileId);
+              try {
+                await api("/api/profiles/" + encodeURIComponent(profileId) + "/userscripts/" + encodeURIComponent(us.id), "DELETE");
+                await refreshDrawerExtensions(profileId);
+              } catch (e) { notify(e.message, true); }
             };
             row.appendChild(btnDel);
             uHost.appendChild(row);
@@ -3510,10 +3543,9 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
 
       document.getElementById("btn-lan-copy-uri").onclick = async () => {
         const uri = document.getElementById("lan-share-uri").value;
-        if (uri && navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(uri);
-          notify("Đã sao chép URI chia sẻ LAN");
-        }
+        if (!uri) return;
+        const ok = await copyToClipboard(uri);
+        notify(ok ? "Đã sao chép URI chia sẻ LAN" : "Không thể sao chép vào clipboard", !ok);
       };
 
       document.getElementById("btn-lan-revoke").onclick = async () => {
@@ -3532,10 +3564,11 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           const res = await api("/api/profiles/" + encodeURIComponent(currentLanProfile.id) + "/export-pack", "POST", { passphrase });
           const blob = new Blob([JSON.stringify(res.envelope, null, 2)], { type: "application/json" });
           const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
+          const objectUrl = URL.createObjectURL(blob);
+          a.href = objectUrl;
           a.download = currentLanProfile.id + ".nyxpack";
           a.click();
-          URL.revokeObjectURL(a.href);
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
           notify(res.keyBase64Url ? ("Đã xuất .nyxpack (Key: " + res.keyBase64Url + ")") : "Đã xuất .nyxpack bảo vệ bằng mật khẩu");
         } catch (e) { notify(e.message, true); }
       };

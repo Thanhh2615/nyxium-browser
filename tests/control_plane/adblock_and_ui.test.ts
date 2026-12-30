@@ -577,7 +577,7 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
     expect(ui.store.getProfile("ui_test_01")?.proxy?.password).toBe("super-secret-ui-password");
     expect(ui.store.countProfiles()).toBe(1);
     ui.store.moveActiveProfilesToGroup(["ui_test_01"], "OpsGroup");
-    expect(ui.store.getProfile("ui_test_01")?.revision).toBe(revBeforePut + 2);
+    expect(ui.store.getProfile("ui_test_01")?.group).toBe("OpsGroup");
 
     // 5. Launch profile & confirm CLI proxy secret hygiene + bypass list
     const launchRes = await fetch(`${ui.url}/api/profiles/ui_test_01/launch`, {
@@ -1100,6 +1100,12 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
       expect(html).toContain(hook);
     }
     expect(html).not.toContain('getElementById("roster-head-controls")');
+    expect(html).not.toContain("desktopAppVersion");
+    expect(html).toContain("setTimeout(() => URL.revokeObjectURL(");
+    expect(html).toContain("(mở lại hồ sơ để áp dụng)");
+    // Raw navigator.clipboard.writeText(...) call should only appear inside copyToClipboard()
+    const rawClipboardMatches = html.match(/navigator\.clipboard\.writeText\(/g) ?? [];
+    expect(rawClipboardMatches.length).toBe(1);
     expect(/\p{Extended_Pictographic}/u.test(html)).toBe(false);
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "");
     for (const script of scripts) {

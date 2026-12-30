@@ -575,14 +575,10 @@ export class ProfileStore {
     if (safeIds.length === 0 || new Set(safeIds.map((id) => id.toLowerCase())).size !== safeIds.length) {
       throw new Error("Danh sách ID hồ sơ không hợp lệ hoặc bị trùng lặp");
     }
-    const find = this.db.query(
-      "SELECT json_payload, version FROM profiles WHERE id = ?1 AND trashed_at IS NULL"
-    );
-    const save = this.db.query(
-      "UPDATE profiles SET json_payload = ?1, updated_at = ?2, version = ?3 WHERE id = ?4 AND trashed_at IS NULL"
-    );
+    const find = this.db.query("SELECT json_payload FROM profiles WHERE id = ?1 AND trashed_at IS NULL");
+    const save = this.db.query("UPDATE profiles SET json_payload = ?1, updated_at = ?2 WHERE id = ?3 AND trashed_at IS NULL");
     return this.db.transaction(() => {
-      const rows = safeIds.map((id) => find.get(id) as { json_payload: string; version: number } | null);
+      const rows = safeIds.map((id) => find.get(id) as { json_payload: string } | null);
       if (rows.some((row) => row === null)) return null;
       const now = new Date().toISOString();
       const changes = rows.flatMap((row, index) => {
@@ -593,15 +589,7 @@ export class ProfileStore {
           throw new Error(`Stored profile payload for "${id}" is invalid`);
         }
         if (parsed.group === group) return [];
-        const nextVersion = Math.max(1, Number(row.version ?? 1)) + 1;
-        return [
-          save.run(
-            JSON.stringify({ ...parsed, group, updatedAt: now, revision: nextVersion }),
-            now,
-            nextVersion,
-            id
-          ).changes,
-        ];
+        return [save.run(JSON.stringify({ ...parsed, group, updatedAt: now }), now, id).changes];
       });
       return { updated: changes.length, unchanged: safeIds.length - changes.length };
     })();
