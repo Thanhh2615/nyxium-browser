@@ -97,6 +97,7 @@ public enum WebRtcGuardScript: Sendable {
     })();
     """#
 
+    @MainActor
     public static func relayOnlyUserScript() -> WKUserScript {
         WKUserScript(
             source: scriptSource,

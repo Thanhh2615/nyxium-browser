@@ -50,6 +50,7 @@ public enum UserScriptEngine: Sendable {
         return globMatches(value: pathAndQuery, pattern: pathPattern)
     }
 
+    @MainActor
     public static func userScripts(
         for url: URL,
         scripts: [ProfileUserScript]
@@ -67,6 +68,7 @@ public enum UserScriptEngine: Sendable {
         }
     }
 
+    @MainActor
     public static func allEnabledUserScripts(from scripts: [ProfileUserScript]) -> [WKUserScript] {
         scripts.compactMap { script in
             guard script.enabled else { return nil }
@@ -80,6 +82,7 @@ public enum UserScriptEngine: Sendable {
         }
     }
 
+    @MainActor
     private static func compileUserScript(
         _ script: ProfileUserScript,
         includeRuntimeUrlGuard: Bool

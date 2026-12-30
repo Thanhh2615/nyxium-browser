@@ -1217,7 +1217,7 @@ public final class LoopbackRelayServer: @unchecked Sendable {
 }
 
 private struct ChunkedBodyTracker: Sendable {
-    private enum Phase: Sendable {
+    private enum Phase: Equatable, Sendable {
         case readingSizeLine
         case readingChunkData(remaining: Int)
         case expectingChunkCR
