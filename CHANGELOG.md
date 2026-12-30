@@ -2,6 +2,14 @@
 
 All notable changes to **Nyxium Antidetect Browser** are documented in this file.
 
+## [1.1.6] - 2026-12-30
+
+### Added
+- **Minimalist Native Startup Splash (`desktop_manager/NyxiumManager.cs`):** Replaced the blank black startup window during `bun.exe` sidecar boot, WebView2 initialization, and initial navigation with a frame-0 double-buffered GDI+ `StartupOverlayPanel` rendered directly on OLED `#000000` (52x52 `#f4f5f7` tile with crisp 256x256 Nyxium mark extracted from `nyxium.ico`, centered `Nyxium` wordmark, `2px × 220px` `#5282d6` progress rail, single tabular mono phase/elapsed status line, draggable chrome, and flat `—`/`×` window buttons).
+
+### Fixed
+- **Startup Cancellation & Zero-Flash Handover (`desktop_manager/NyxiumManager.cs`):** Clicking `×` during startup now quits cleanly (`explicitQuit = true`, stopping the owned sidecar when no profiles are running) instead of hiding a loading window to the tray. Added post-`await` disposal/exit guards in `OnFormLoad`, `60ms` eased completion to `100%` + `140ms` hold + `180ms` fade-out before revealing WebView2 (`Visible = true`), `6.5s` fallback reveal timer, and deferred `BeginInvoke` overlay disposal.
+
 ## [1.1.5] - 2026-12-30
 
 ### Added
