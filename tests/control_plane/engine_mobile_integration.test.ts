@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import childProcess from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import vm from "node:vm";
 
 import {
   BrowserEngineService,
+  parseSha256Sums,
   validateEngineDownloadUrl,
   type BrowserEngineStatus,
 } from "../../control_plane/src/runtime/browser_engine";
@@ -63,6 +65,59 @@ function createEngineZipBytes(workDir: string, rootName: string, version: string
 }
 
 describe("Nyxium desktop engine manager & mobile links", () => {
+  test("lists older engine builds from subsequent GitHub release pages", async () => {
+    const repoRoot = makeTempDir("nyx-engine-pages-");
+    const pages: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      expect(url.origin).toBe("https://api.github.com");
+      const page = url.searchParams.get("page") ?? "1";
+      pages.push(page);
+      const release = (tag: string) => ({
+        tag_name: tag,
+        assets: [{
+          name: `NyxiumEngine-win-x64-${tag}.zip`,
+          browser_download_url: `https://example.test/${tag}.zip`,
+        }],
+      });
+      if (page === "1") {
+        return Response.json([release("v2.0.0")], {
+          headers: { Link: '<https://example.test/untrusted-next>; rel="next"' },
+        });
+      }
+      return Response.json([release("v1.0.0")]);
+    };
+    const service = new BrowserEngineService({ repoRoot, stateDir: repoRoot, env: {}, fetchImpl });
+
+    const catalog = await service.getAvailableReleases();
+    expect(catalog.releases.map((release) => release.tag)).toEqual(["v2.0.0", "v1.0.0"]);
+    expect(catalog.latestTag).toBe("v2.0.0");
+    expect(pages).toEqual(["1", "2"]);
+  });
+
+  test("rejects GitHub engine downloads without a checksum manifest before fetching the archive", async () => {
+    const repoRoot = makeTempDir("nyx-engine-no-checksum-");
+    const archiveRequests: string[] = [];
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (!url.includes("/releases?")) {
+        archiveRequests.push(url);
+        return new Response("not found", { status: 404 });
+      }
+      return Response.json([{
+        tag_name: "v1.0.0",
+        assets: [{
+          name: "NyxiumEngine-win-x64-v1.0.0.zip",
+          browser_download_url: "https://example.test/engine.zip",
+        }],
+      }]);
+    };
+    const service = new BrowserEngineService({ repoRoot, stateDir: repoRoot, fetchImpl: fakeFetch });
+
+    await expect(service.startDownload({ tag: "v1.0.0" })).rejects.toThrow("SHA256SUMS.txt");
+    await expect(service.startDownload()).rejects.toThrow("SHA256SUMS.txt");
+    expect(archiveRequests).toEqual([]);
+  });
   test("BrowserEngineService detects bundled browser, picks latest release with engine asset, downloads, installs and switches preference", async () => {
     const win = process.platform === "win32";
     const binaryName = win ? "nyxium.exe" : "nyxium";
@@ -72,6 +127,7 @@ describe("Nyxium desktop engine manager & mobile links", () => {
     const bundledExe = writeFakeBrowser(path.join(baseDir, "nyxium-desktop"), binaryName, "154.0.8037.57");
     const stateDir = path.join(baseDir, "state");
     const zipBytes = win ? createEngineZipBytes(baseDir, "NyxiumEngine-win-x64-v1.1.0", "155.0.8000.1", binaryName) : null;
+    const archiveSha256 = zipBytes ? crypto.createHash("sha256").update(zipBytes).digest("hex") : "0".repeat(64);
 
     let releaseFetches = 0;
     const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
@@ -110,11 +166,18 @@ describe("Nyxium desktop engine manager & mobile links", () => {
                   size: 4096,
                   browser_download_url: "https://example.test/NyxiumEngine-win-x64-v1.1.0.zip",
                 },
+                {
+                  name: "SHA256SUMS.txt",
+                  browser_download_url: "https://example.test/SHA256SUMS-1.1.0.txt",
+                },
               ],
             },
           ]),
           { status: 200, headers: { "content-type": "application/json" } }
         );
+      }
+      if (url === "https://example.test/SHA256SUMS-1.1.0.txt") {
+        return new Response(`${archiveSha256}  NyxiumEngine-win-x64-v1.1.0.zip\n`);
       }
       if (url === "https://example.test/NyxiumEngine-win-x64-v1.1.0.zip" && zipBytes) {
         return new Response(zipBytes as unknown as BodyInit, {
@@ -427,14 +490,35 @@ describe("Nyxium desktop engine manager & mobile links", () => {
       "btn-engine-clear",
       "btn-engine-check",
       "engine-custom-url",
+      "engine-release-select",
+      "btn-engine-download-selected",
+      "engine-release-list",
       "btn-engine-download-latest",
       "btn-engine-download-url",
+      "btn-upd-browser-builds",
       "engine-download-progress",
       "mobile-links",
       "mobile-profile-select",
       "btn-mobile-share-lan",
       "btn-mobile-copy-lan",
       "nyxium-open-external",
+      'data-nav="mobile"',
+      'data-nav="updates"',
+      "view-mobile",
+      "view-updates",
+      "roster-toolbar",
+      "proxy-subtabs",
+      "engine-subtabs",
+      "btn-updates-check",
+      "btn-upd-desktop-download",
+      "btn-upd-desktop-apply",
+      "btn-upd-desktop-git-pull",
+      "btn-upd-browser-download",
+      "upd-release-notes",
+      "cnt-updates",
+      "app-version-label",
+      "st-desktop-ver",
+      "st-engine-ver",
     ]) {
       expect(html).toContain(marker);
     }
@@ -445,4 +529,325 @@ describe("Nyxium desktop engine manager & mobile links", () => {
       expect(() => new vm.Script(script)).not.toThrow();
     }
   });
+
+  test("BrowserEngineService verifies SHA256SUMS.txt, records installedTag metadata, deduplicates candidate labels, and safely removes unused engines", async () => {
+    const sums = parseSha256Sums([
+      "# comment line",
+      `${"A".repeat(64)}  NyxiumEngine-win-x64-v1.3.0.zip`,
+      `${"b".repeat(64)} *NyxiumManager-win-x64-v1.3.0.zip`,
+      "invalid-line-without-hash",
+    ].join("\n"));
+    expect(sums.get("NyxiumEngine-win-x64-v1.3.0.zip")).toBe("a".repeat(64));
+    expect(sums.get("NyxiumManager-win-x64-v1.3.0.zip")).toBe("b".repeat(64));
+    expect(sums.size).toBe(2);
+
+    const win = process.platform === "win32";
+    const binaryName = win ? "nyxium.exe" : "nyxium";
+    const baseDir = makeTempDir("nyx-engine-sha-");
+    const repoRoot = path.join(baseDir, "repo");
+    fs.mkdirSync(repoRoot, { recursive: true });
+    writeFakeBrowser(path.join(baseDir, "nyxium-desktop"), binaryName, "154.0.8037.57");
+    const stateDir = path.join(baseDir, "state");
+    const oldDir = path.join(stateDir, "Engine", "v1.0.0");
+    writeFakeBrowser(oldDir, binaryName, "154.0.7000.1");
+
+    const zipBytes = win
+      ? createEngineZipBytes(baseDir, "NyxiumEngine-win-x64-v1.3.0", "156.0.8100.2", binaryName)
+      : null;
+    const goodSha = zipBytes
+      ? crypto.createHash("sha256").update(zipBytes).digest("hex")
+      : "a".repeat(64);
+    let servedSha = goodSha;
+
+    const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/releases?")) {
+        return new Response(
+          JSON.stringify([
+            {
+              tag_name: "v1.3.0",
+              published_at: "2026-12-28T00:00:00Z",
+              html_url: "https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.3.0",
+              body: "Release notes v1.3.0",
+              assets: [
+                {
+                  name: "NyxiumEngine-win-x64-v1.3.0.zip",
+                  size: zipBytes?.byteLength ?? 1024,
+                  browser_download_url: "https://example.test/NyxiumEngine-win-x64-v1.3.0.zip",
+                },
+                {
+                  name: "SHA256SUMS.txt",
+                  size: 128,
+                  browser_download_url: "https://example.test/SHA256SUMS.txt",
+                },
+              ],
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (url === "https://example.test/SHA256SUMS.txt") {
+        const body = servedSha === "OMIT_ENTRY"
+          ? `${"c".repeat(64)}  SomeOtherFile.zip\n`
+          : `${servedSha}  NyxiumEngine-win-x64-v1.3.0.zip\n`;
+        return new Response(body, { status: 200 });
+      }
+      if (url === "https://example.test/NyxiumEngine-win-x64-v1.3.0.zip" && zipBytes) {
+        return new Response(zipBytes as unknown as BodyInit, {
+          status: 200,
+          headers: { "content-length": String(zipBytes.byteLength) },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const service = new BrowserEngineService({
+      repoRoot,
+      stateDir,
+      env: {
+        ProgramFiles: path.join(baseDir, "no-pf"),
+        "ProgramFiles(x86)": path.join(baseDir, "no-pf-x86"),
+        LOCALAPPDATA: path.join(baseDir, "no-lad"),
+      } as NodeJS.ProcessEnv,
+      platform: process.platform,
+      fetchImpl: fakeFetch,
+    });
+
+    const release = await service.getLatestRelease({ refresh: true });
+    expect(release.checksumsUrl).toBe("https://example.test/SHA256SUMS.txt");
+    expect(release.releaseUrl).toBe("https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.3.0");
+    expect(release.notes).toBe("Release notes v1.3.0");
+
+    if (win && zipBytes) {
+      // 1. Mismatched SHA-256 fails closed before extraction
+      servedSha = "0".repeat(64);
+      await service.startDownload();
+      const failed = await service.waitForActiveDownload();
+      expect(failed.phase).toBe("error");
+      expect(failed.error ?? "").toContain("SHA-256");
+      expect(fs.existsSync(path.join(stateDir, "Engine", "v1.3.0"))).toBe(false);
+
+      // 1b. SHA256SUMS.txt omitting the engine filename also fails closed
+      servedSha = "OMIT_ENTRY";
+      await service.startDownload();
+      const omittedFail = await service.waitForActiveDownload();
+      expect(omittedFail.phase).toBe("error");
+      expect(omittedFail.error ?? "").toContain("SHA-256");
+      expect(fs.existsSync(path.join(stateDir, "Engine", "v1.3.0"))).toBe(false);
+
+      // 2. Valid SHA-256 installs cleanly and persists metadata
+      servedSha = goodSha;
+      await service.startDownload();
+      const done = await service.waitForActiveDownload();
+      expect(done.phase).toBe("done");
+      expect(done.error).toBeNull();
+
+      const metaPath = path.join(stateDir, "Engine", "v1.3.0", ".nyxium-engine-meta.json");
+      expect(fs.existsSync(metaPath)).toBe(true);
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { releaseTag: string; sha256: string };
+      expect(meta.releaseTag).toBe("v1.3.0");
+      expect(meta.sha256).toBe(goodSha);
+
+      const afterInstall = service.getStatus();
+      expect(afterInstall.installedTag).toBe("v1.3.0");
+      const activeCand = afterInstall.candidates.find((c) => c.active);
+      expect(activeCand?.folderName).toBe("v1.3.0");
+      expect(activeCand?.installedTag).toBe("v1.3.0");
+      expect(activeCand?.label).toContain("v1.3.0");
+      expect(activeCand?.removable).toBe(false);
+
+      const oldCand = afterInstall.candidates.find((c) => c.folderName === "v1.0.0");
+      expect(oldCand?.removable).toBe(true);
+      expect(oldCand?.installedTag).toBe("v1.0.0");
+
+      // 3. Guard path traversal and active engine deletion
+      expect(() => service.removeInstalledEngine("../Profiles")).toThrow(/không hợp lệ/i);
+      expect(() => service.removeInstalledEngine(".downloads")).toThrow(/không hợp lệ/i);
+      expect(() => service.removeInstalledEngine("v1.3.0")).toThrow(/đang được sử dụng/i);
+
+      // 4. Remove unused installed engine cleanly
+      const afterRemove = service.removeInstalledEngine("v1.0.0");
+      expect(fs.existsSync(oldDir)).toBe(false);
+      expect(afterRemove.candidates.some((c) => c.folderName === "v1.0.0")).toBe(false);
+    }
+  });
+
+  test("BrowserEngineService & UI server list all selectable engine build releases and download any chosen version with per-release SHA-256 verification", async () => {
+    const win = process.platform === "win32";
+    const binaryName = win ? "nyxium.exe" : "nyxium";
+    const baseDir = makeTempDir("nyx-engine-picker-");
+    const repoRoot = path.join(baseDir, "repo");
+    fs.mkdirSync(repoRoot, { recursive: true });
+    writeFakeBrowser(path.join(baseDir, "nyxium-desktop"), binaryName, "154.0.8037.57");
+    const stateDir = path.join(baseDir, "state");
+
+    const zip110 = win
+      ? createEngineZipBytes(baseDir, "NyxiumEngine-win-x64-v1.1.0", "154.0.8037.57", binaryName)
+      : null;
+    const zip120 = win
+      ? createEngineZipBytes(baseDir, "NyxiumEngine-win-x64-v1.2.0-chromium159", "159.0.8154.113", binaryName)
+      : null;
+    const sha110 = zip110 ? crypto.createHash("sha256").update(zip110).digest("hex") : "1".repeat(64);
+    const sha120 = zip120 ? crypto.createHash("sha256").update(zip120).digest("hex") : "2".repeat(64);
+
+    const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/releases?")) {
+        return new Response(
+          JSON.stringify([
+            {
+              tag_name: "v1.2.1",
+              name: "Nyxium v1.2.1 (Manager only)",
+              published_at: "2026-12-29T12:00:00Z",
+              assets: [
+                {
+                  name: "NyxiumManager-win-x64-v1.2.1.zip",
+                  size: 400000,
+                  browser_download_url: "https://example.test/NyxiumManager-win-x64-v1.2.1.zip",
+                },
+              ],
+            },
+            {
+              tag_name: "v1.2.0",
+              name: "Nyxium v1.2.0 (Chromium 159.0.8154.113)",
+              published_at: "2026-12-25T00:00:00Z",
+              html_url: "https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.2.0",
+              body: "Includes Chromium 159.0.8154.113 build",
+              assets: [
+                {
+                  name: "NyxiumEngine-win-x64-v1.2.0-chromium159.zip",
+                  size: zip120?.byteLength ?? 4096,
+                  browser_download_url: "https://example.test/NyxiumEngine-win-x64-v1.2.0-chromium159.zip",
+                },
+                {
+                  name: "SHA256SUMS.txt",
+                  size: 120,
+                  browser_download_url: "https://example.test/SHA256SUMS-1.2.0.txt",
+                },
+              ],
+            },
+            {
+              tag_name: "v1.1.0",
+              name: "Nyxium v1.1.0 (Chromium 154.0.8037.57)",
+              published_at: "2026-12-10T00:00:00Z",
+              html_url: "https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.0",
+              body: "Chromium 154.0.8037.57 engine",
+              assets: [
+                {
+                  name: "NyxiumEngine-win-x64-v1.1.0.zip",
+                  size: zip110?.byteLength ?? 2048,
+                  browser_download_url: "https://example.test/NyxiumEngine-win-x64-v1.1.0.zip",
+                },
+                {
+                  name: "SHA256SUMS.txt",
+                  size: 120,
+                  browser_download_url: "https://example.test/SHA256SUMS-1.1.0.txt",
+                },
+              ],
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (url === "https://example.test/SHA256SUMS-1.1.0.txt") {
+        return new Response(`${sha110}  NyxiumEngine-win-x64-v1.1.0.zip\n`, { status: 200 });
+      }
+      if (url === "https://example.test/SHA256SUMS-1.2.0.txt") {
+        return new Response(`${sha120}  NyxiumEngine-win-x64-v1.2.0-chromium159.zip\n`, { status: 200 });
+      }
+      if (url === "https://example.test/NyxiumEngine-win-x64-v1.1.0.zip" && zip110) {
+        return new Response(zip110 as unknown as BodyInit, {
+          status: 200,
+          headers: { "content-length": String(zip110.byteLength) },
+        });
+      }
+      if (url === "https://example.test/NyxiumEngine-win-x64-v1.2.0-chromium159.zip" && zip120) {
+        return new Response(zip120 as unknown as BodyInit, {
+          status: 200,
+          headers: { "content-length": String(zip120.byteLength) },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const ui = await startNyxiumUiServer({
+      port: 0,
+      repoRoot,
+      engineStateDir: stateDir,
+      engineFetchImpl: fakeFetch,
+      dbPath: path.join(baseDir, "ui.sqlite"),
+      userDataRoot: path.join(baseDir, "profiles"),
+      allowPrivateProxyForTesting: true,
+      engineEnv: {
+        ProgramFiles: path.join(baseDir, "no-pf"),
+        "ProgramFiles(x86)": path.join(baseDir, "no-pf-x86"),
+        LOCALAPPDATA: path.join(baseDir, "no-lad"),
+      },
+    });
+
+    try {
+      const authHeaders = {
+        "X-Nyxium-Token": ui.sessionToken,
+        Origin: ui.url,
+        "Content-Type": "application/json",
+      };
+
+      const catalogRes = await fetch(`${ui.url}/api/browser-engine/releases?refresh=1`, {
+        headers: authHeaders,
+      });
+      expect(catalogRes.status).toBe(200);
+      const catalog = (await catalogRes.json()) as {
+        latestTag: string;
+        releases: Array<{
+          tag: string;
+          isLatest: boolean;
+          chromiumVersion: string | null;
+          installed: boolean;
+          asset: { name: string };
+        }>;
+      };
+      expect(catalog.latestTag).toBe("v1.2.0");
+      expect(catalog.releases.length).toBe(2);
+      expect(catalog.releases[0]?.tag).toBe("v1.2.0");
+      expect(catalog.releases[0]?.isLatest).toBe(true);
+      expect(catalog.releases[0]?.chromiumVersion).toBe("159.0.8154.113");
+      expect(catalog.releases[1]?.tag).toBe("v1.1.0");
+      expect(catalog.releases[1]?.isLatest).toBe(false);
+      expect(catalog.releases[1]?.chromiumVersion).toBe("154.0.8037.57");
+
+      // Invalid build tag fails closed with 400
+      const badTagRes = await fetch(`${ui.url}/api/browser-engine/download`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ tag: "v9.9.9-missing" }),
+      });
+      expect(badTagRes.status).toBe(400);
+
+      if (win && zip110) {
+        // Explicitly choose and download the older v1.1.0 build (not latest v1.2.0)
+        const dlRes = await fetch(`${ui.url}/api/browser-engine/download`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ tag: "v1.1.0", assetName: "NyxiumEngine-win-x64-v1.1.0.zip" }),
+        });
+        expect(dlRes.status).toBe(202);
+        const done = await ui.engineService.waitForActiveDownload();
+        expect(done.phase).toBe("done");
+        expect(done.error).toBeNull();
+
+        const statusAfter = ui.engineService.getStatus();
+        expect(statusAfter.installedTag).toBe("v1.1.0");
+        expect(statusAfter.version).toBe("154.0.8037.57");
+
+        // Catalog now reflects v1.1.0 as installed and v1.2.0 as not installed
+        const catalogAfter = await ui.engineService.getAvailableReleases({ refresh: false });
+        const item110 = catalogAfter.releases.find((r) => r.tag === "v1.1.0");
+        const item120 = catalogAfter.releases.find((r) => r.tag === "v1.2.0");
+        expect(item110?.installed).toBe(true);
+        expect(item120?.installed).toBe(false);
+      }
+    } finally {
+      await ui.stop();
+    }
+  }, 15000);
 });

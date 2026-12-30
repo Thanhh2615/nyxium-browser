@@ -3,7 +3,7 @@
   <h1>Nyxium Antidetect Browser</h1>
   <p><strong>Hardened Dual-Layer Antidetect Engine (`154.0.8037.57-nyx.1`) &amp; Multi-Profile Orchestration Platform</strong></p>
   <p>
-    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.2"><img src="https://img.shields.io/badge/release-v1.1.2-111827?style=flat-square" alt="Release v1.1.2" /></a>
+    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.3"><img src="https://img.shields.io/badge/release-v1.1.3-111827?style=flat-square" alt="Release v1.1.3" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ci.yml?branch=main&style=flat-square&label=Core%20CI" alt="Core CI" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ios-build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ios-build.yml?branch=main&style=flat-square&label=iOS%20CI" alt="iOS CI" /></a>
     <img src="https://img.shields.io/badge/C%2B%2B20-MSVC%20%2FW4%20%2FWX-1d4ed8?style=flat-square" alt="C++20 Core" />
@@ -107,8 +107,9 @@ flowchart TB
 | Path | Purpose |
 | :--- | :--- |
 | `engine/nyxium_core/` | 17 C++20 translation units across `base/`, `net/`, `fingerprint/`, `isolation/`, `platform/`. |
-| `control_plane/src/` | TypeScript modules across `config/`, `fingerprint/`, `network/`, `runtime/`, `ui/`, `verification/`, and `types/`. |
-| `assets/branding/` | Nyxium Fox Detective squircle PNG icon suite (`16`–`512` px), multi-res `nyxium.ico`, `BRANDING`, and Win32 resource script `nyxium_app.rc`. |
+| `control_plane/src/` | TypeScript modules across `config/`, `fingerprint/`, `network/`, `runtime/`, `ui/`, `verification/`, and `types/` (multi-runtime store, AdsPower-compatible Local API, Streamable HTTP MCP, folders/extensions/scripts/scheduler/team/settings). |
+| `agent/` | Shared MCP tool manifest (`nyxium-tools.mjs` + `.d.mts`), stdio MCP host (`nyxium-mcp.mjs`), and Playwright JS/Python script runners (`script-runner.mjs`, `script-runner.py`). |
+| `assets/branding/` | Dual icon suite: Desktop monochrome emblem (`icons/nyxium_{16..512}.png`, `nyxium.ico`) + Browser Firefox-style obsidian-violet &amp; copper-amber emblem (`browser_icons/nyxium_browser_{16..512}.png`, `nyxium_browser.ico`), `BRANDING`, and `nyxium_app.rc`. |
 | `desktop_manager/` | Standalone Windows Edge WebView2 Desktop App host (`NyxiumManager.cs`) wrapping Control Center without browser tabs or URL bar. |
 | `ios/` | Native iOS 17+ multi-profile browser (`Swift 6 / SwiftUI + WKWebView`), C++20 `NyxiumCoreCBridge`, `XcodeGen` spec, and `XCTest` suites. |
 | `.github/workflows/ios-build.yml` | Zero-Mac `macos-15` CI running `xcodegen`, Simulator `xcodebuild test`, unsigned Release build, `.ipa`, and `ldid`-fakesigned TrollStore `.tipa`. |
@@ -128,7 +129,7 @@ flowchart TB
 3. [Antidetect & Parity Specification](docs/ANTIDETECT_PARITY.md) — Canvas/Audio/ClientRects math, ClearType/fontconfig buckets, GPU anchors, `StockCostParity`, and automated Gates P/A/B/C.
 4. [CLI & Configuration Reference](docs/CLI_AND_CONFIG_REFERENCE.md) — Canonical `--nyx-*` switches, `NyxiumProfile` JSON schema & bounds, GPU anchors, text buckets, 14 sealed setters, and encoded `.nyxium` codec.
 5. [Security & Isolation Model](docs/SECURITY_AND_ISOLATION.md) — Threat model, IPv4/IPv6 SSRF & DNS rebinding matrix, loopback proxy relay isolation, `isolated_utility` CDP rules, and child environment allowlist.
-6. [Control Plane API, MCP & Operations](docs/API_AND_OPERATIONS.md) — TypeScript API usage, `NyxiumMcpGateway` JSON-RPC 2.0 specification (all 8 methods), build/test workflows, branding packaging, and standalone desktop launching.
+6. [Control Plane API, MCP & Operations](docs/API_AND_OPERATIONS.md) — TypeScript API usage, `NyxiumMcpGateway` (8 core methods), 53-tool MCP (`POST /mcp` + stdio), 14-endpoint AdsPower Local API (`/openapi.json` / `docs/local-api.openapi.json`), release packaging, and standalone desktop launching.
 7. [iOS Native Browser & Sideload Guide (Hướng dẫn Build & Cài đặt iOS)](docs/IOS_SIDELOAD_GUIDE.md) — Complete Vietnamese guide for downloading and sideloading `Nyxium-iOS-unsigned.ipa` (AltStore, SideStore, Sideloadly, local Xcode) and `Nyxium-iOS-TrollStore.tipa`.
 8. [Changelog](CHANGELOG.md) · [Vietnamese README](README.vi.md) · [Security Policy](SECURITY.md) · [MIT License](LICENSE)
 
@@ -141,7 +142,7 @@ flowchart TB
 - **Bun** (`>= 1.1` for `bun install`, `bun test`, `bun:sqlite`, and `bunx tsc`)
 - **Node.js** (`>= 20` for ES module contract verification via `node --test`)
 - **CMake** (`>= 3.20`, optional alternative build entrypoint via `CMakeLists.txt`)
-- **Chromium / Nyxium Desktop Engine Binary:** This repository builds `engine/nyxium_core/`, `NyxiumManager.exe`, and release packaging via `scripts/package_release.ps1`. When launching browser profiles, Nyxium resolves `NYXIUM_BROWSER_EXE` first, then `..\nyxium-desktop\nyxium.exe` (or any engine downloaded in the **Engine & Mobile** tab), and automatically falls back to an installed Chromium-compatible browser (Google Chrome, Chromium, Brave, or Microsoft Edge) if `nyxium.exe` is not present. Download prebuilt `NyxiumManager.exe` (`v1.1.2`), `Nyxium-Core-CPP-Windows-x64-v1.1.2.zip`, and `NyxiumEngine-win-x64-v1.1.0.zip` from [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.2) or build locally below.
+- **Chromium / Nyxium Desktop Engine Binary:** This repository builds `engine/nyxium_core/`, `NyxiumManager.exe`, standalone Control Plane + `agent/` bundles, and release packaging via `scripts/package_release.ps1`. When launching browser profiles, Nyxium resolves `NYXIUM_BROWSER_EXE` first, then `..\nyxium-desktop\nyxium.exe` (or any engine downloaded in the **Engine & Mobile** / **Services & Runtime** tabs), and automatically falls back to an installed Chromium-compatible browser (Google Chrome, Chromium, Brave, or Microsoft Edge) if `nyxium.exe` is not present. Download prebuilt `NyxiumManager-win-x64-v1.1.3.zip`, `Nyxium-Core-CPP-Windows-x64-v1.1.3.zip`, `Nyxium-ControlPlane-v1.1.3.zip`, and `NyxiumEngine-win-x64-v1.1.3.zip` from [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.3) or build locally below.
 
 ### Run Verification & Launch
 

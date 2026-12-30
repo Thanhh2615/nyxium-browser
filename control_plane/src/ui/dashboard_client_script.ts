@@ -27,6 +27,8 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>',
         monitor: '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
         smartphone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
+        cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
+        arrowUpCircle: '<circle cx="12" cy="12" r="9"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>',
         chevronLeft: '<path d="m15 18-6-6 6-6"/>',
         chevronRight: '<path d="m9 18 6-6-6-6"/>',
         chevronDown: '<path d="m6 9 6 6 6-6"/>',
@@ -63,6 +65,8 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       document.getElementById("btn-close-drawer").appendChild(svgIcon("x", true));
       document.getElementById("btn-close-lan-modal").appendChild(svgIcon("x", true));
       document.getElementById("btn-close-import-modal").appendChild(svgIcon("x", true));
+      const btnCloseIoModal = document.getElementById("btn-close-io-modal");
+      if (btnCloseIoModal) btnCloseIoModal.appendChild(svgIcon("x", true));
       document.getElementById("ico-cmd-search").appendChild(svgIcon("search", true));
       document.getElementById("btn-autopoll").appendChild(svgIcon("activity", true));
       document.querySelectorAll(".nav-ico[data-ico]").forEach((host) => {
@@ -134,6 +138,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       let mobileLinkCache = null;
       let engineDownloadTimer = null;
       let engineRefreshInFlight = false;
+      let updatesStatusCache = null;
+      let updatesDownloadTimer = null;
+      let updatesRefreshInFlight = false;
+      let desktopAppVersion = "1.1.3";
 
       const elCmdBackdrop = document.getElementById("command-palette");
       const elCmdInput = document.getElementById("cmd-input");
@@ -278,11 +286,25 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       });
       applyTheme(document.documentElement.getAttribute("data-theme-pref") || "dark", false);
 
-      function updateRailToggle(collapsed) {
-        elSidebar.classList.toggle("collapsed", collapsed);
+      const mqNarrow = window.matchMedia ? window.matchMedia("(max-width: 1099px)") : null;
+      let sidebarManualOverride = null;
+      let sidebarCollapsed = false;
+      try { sidebarCollapsed = localStorage.getItem(SIDEBAR_KEY) === "1"; } catch (_) {}
+
+      function isSidebarEffectivelyCollapsed() {
+        return elSidebar.classList.contains("collapsed") || elSidebar.classList.contains("auto-collapsed");
+      }
+
+      function applyResponsiveSidebar() {
+        const narrow = Boolean(mqNarrow && mqNarrow.matches);
+        const manualCollapsed = sidebarCollapsed;
+        const autoCollapsed = !manualCollapsed && narrow && sidebarManualOverride !== false;
+        elSidebar.classList.toggle("collapsed", manualCollapsed);
+        elSidebar.classList.toggle("auto-collapsed", autoCollapsed);
+        const effCollapsed = manualCollapsed || autoCollapsed;
         elRailToggle.textContent = "";
-        elRailToggle.appendChild(svgIcon(collapsed ? "chevronRight" : "chevronLeft", true));
-        elRailToggle.title = collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên";
+        elRailToggle.appendChild(svgIcon(effCollapsed ? "chevronRight" : "chevronLeft", true));
+        elRailToggle.title = effCollapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên";
         requestAnimationFrame(() => {
           syncNavIndicator(true);
           syncThemeThumb(true);
@@ -294,20 +316,56 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           syncThemeThumb(true);
         }
       });
+      if (mqNarrow && mqNarrow.addEventListener) {
+        mqNarrow.addEventListener("change", () => {
+          sidebarManualOverride = null;
+          applyResponsiveSidebar();
+        });
+      }
       window.addEventListener("resize", () => {
-        syncNavIndicator(true);
-        syncThemeThumb(true);
+        applyResponsiveSidebar();
         if (elDrawerBackdrop.classList.contains("open")) syncTabIndicator(true);
       });
-      let sidebarCollapsed = false;
-      try { sidebarCollapsed = localStorage.getItem(SIDEBAR_KEY) === "1"; } catch (_) {}
-      updateRailToggle(sidebarCollapsed);
+      applyResponsiveSidebar();
       elRailToggle.onclick = (e) => {
         if (e && e.detail > 0) elRailToggle.blur();
-        sidebarCollapsed = !sidebarCollapsed;
+        const nextCollapsed = !isSidebarEffectivelyCollapsed();
+        sidebarCollapsed = nextCollapsed;
+        sidebarManualOverride = nextCollapsed;
         try { localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? "1" : "0"); } catch (_) {}
-        updateRailToggle(sidebarCollapsed);
+        applyResponsiveSidebar();
       };
+
+      function activateSubtab(tablistId, paneId) {
+        const list = document.getElementById(tablistId);
+        if (!list) return;
+        const showAll = paneId === "__all__";
+        const buttons = list.querySelectorAll(".wb-subtab[data-subtab]");
+        buttons.forEach((btn) => {
+          const targetId = btn.getAttribute("data-subtab");
+          const isMatch = targetId === paneId;
+          btn.classList.toggle("active", isMatch);
+          btn.setAttribute("aria-selected", isMatch ? "true" : "false");
+          if (targetId && targetId !== "__all__") {
+            const pane = document.getElementById(targetId);
+            if (pane) pane.classList.toggle("active", showAll || isMatch);
+          }
+        });
+      }
+
+      function initSubtabs(tablistId) {
+        const list = document.getElementById(tablistId);
+        if (!list) return;
+        list.querySelectorAll(".wb-subtab[data-subtab]").forEach((btn) => {
+          btn.onclick = (e) => {
+            if (e && e.detail > 0) btn.blur();
+            const targetId = btn.getAttribute("data-subtab");
+            if (targetId) activateSubtab(tablistId, targetId);
+          };
+        });
+      }
+      initSubtabs("proxy-subtabs");
+      initSubtabs("engine-subtabs");
 
       function openConfirm(opts) {
         return new Promise((resolve) => {
@@ -387,7 +445,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       }
 
       function getFilteredSortedProfiles() {
-        const q = (elSearch.value || "").trim().toLowerCase();
+        const q = (elSearch.value || "").trim().normalize("NFC").toLowerCase();
         const osFilter = elFilterOs.value;
         const list = profiles.filter((p) => {
           if (activeGroup !== null) {
@@ -403,7 +461,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           }
           if (osFilter && p.fingerprint.os !== osFilter) return false;
           if (q) {
-            const hay = (p.name + " " + p.id + " " + (p.customNo || "") + " " + (p.group || "") + " " + (p.proxy ? p.proxy.host : "")).toLowerCase();
+            const hay = (p.name + " " + p.id + " " + (p.customNo || "") + " " + (p.group || "") + " " + (p.proxy ? p.proxy.host : "") + " " + (p.tags || []).join(" ")).normalize("NFC").toLowerCase();
             if (!hay.includes(q)) return false;
           }
           return true;
@@ -428,11 +486,20 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         return list;
       }
 
+      function isToolNav(nav) {
+        return activeGroup === null && (
+          nav === "proxies" || nav === "engine" || nav === "mobile" || nav === "updates" || nav === "trash" ||
+          nav === "agent" || nav === "scripts" || nav === "extensions" || nav === "services" || nav === "settings"
+        );
+      }
+
       function updateBulkBar() {
         const bar = document.getElementById("bulk-bar");
         const count = selectedIds.size;
-        bar.classList.toggle("open", count > 0 && activeNav !== "proxies" && activeNav !== "engine");
+        bar.classList.toggle("open", count > 0 && !isToolNav(activeNav));
         document.getElementById("bulk-count").textContent = count + " đã chọn";
+        document.getElementById("bulk-group-label").textContent = "Nhóm đích cho " + count + " hồ sơ";
+        if (count === 0) closeBulkGroupForm();
       }
 
       function renderSidebarCounts() {
@@ -459,18 +526,19 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           if (g) groups.set(g, (groups.get(g) || 0) + 1);
         }
 
-        document.getElementById("cnt-all").textContent = String(profiles.length);
+        const totalAll = (typeof rosterTotal === "number" && rosterTotal > profiles.length) ? rosterTotal : profiles.length;
+        document.getElementById("cnt-all").textContent = String(totalAll);
         document.getElementById("cnt-running").textContent = String(running);
         document.getElementById("cnt-isp").textContent = String(ispCount);
         document.getElementById("cnt-shield").textContent = String(shieldCount);
-        document.getElementById("cnt-proxies").textContent = String(proxyCount);
+        document.getElementById("cnt-proxies").textContent = String(Math.max(proxyCount, proxyPoolItems.length));
         const cntEngine = document.getElementById("cnt-engine");
         if (cntEngine && engineStatusCache) {
           cntEngine.textContent = engineStatusCache.found ? "OK" : "Thiếu";
         }
 
         document.getElementById("st-running").textContent = String(running);
-        document.getElementById("st-total").textContent = String(profiles.length);
+        document.getElementById("st-total").textContent = String(totalAll);
         document.getElementById("st-blocked").textContent = String(totalBlocked);
         document.getElementById("st-doh").textContent = String(totalDoh);
         document.getElementById("st-sni").textContent = String(totalSni);
@@ -510,9 +578,17 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       let lastRosterSignature = "";
       let lastGroupSignature = "";
 
-      function selectView(nav, groupName) {
+      function selectView(nav, groupName, opts) {
+        const keepFolder = Boolean(opts && opts.keepFolder);
+        let folderCleared = false;
+        if (!keepFolder && typeof activeFolderId === "string" && activeFolderId) {
+          activeFolderId = null;
+          rosterPageOffset = 0;
+          folderCleared = true;
+          if (typeof renderFolderSidebar === "function") renderFolderSidebar();
+        }
         const nextGroup = groupName || null;
-        const changed = nav !== activeNav || nextGroup !== activeGroup;
+        const changed = nav !== activeNav || nextGroup !== activeGroup || folderCleared;
         activeNav = nav;
         activeGroup = nextGroup;
         document.querySelectorAll(".navitem[data-nav]").forEach((btn) => {
@@ -520,24 +596,73 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         });
         const isProxyView = nav === "proxies" && activeGroup === null;
         const isEngineView = nav === "engine" && activeGroup === null;
+        const isMobileView = nav === "mobile" && activeGroup === null;
+        const isUpdatesView = nav === "updates" && activeGroup === null;
+        const isTrashView = nav === "trash" && activeGroup === null;
+        const isAgentView = nav === "agent" && activeGroup === null;
+        const isScriptsView = nav === "scripts" && activeGroup === null;
+        const isExtensionsView = nav === "extensions" && activeGroup === null;
+        const isServicesView = nav === "services" && activeGroup === null;
+        const isSettingsView = nav === "settings" && activeGroup === null;
+        const isRosterView = !isToolNav(nav);
+        document.getElementById("view-trash").classList.toggle("is-active", isTrashView);
+        if (changed) closeBulkGroupForm();
+
         const vRoster = document.getElementById("view-roster");
         const vProxies = document.getElementById("view-proxies");
         const vEngine = document.getElementById("view-engine");
-        vRoster.classList.toggle("is-active", !isProxyView && !isEngineView);
-        vProxies.classList.toggle("is-active", isProxyView);
+        const vMobile = document.getElementById("view-mobile");
+        const vUpdates = document.getElementById("view-updates");
+        const vAgent = document.getElementById("view-agent");
+        const vScripts = document.getElementById("view-scripts");
+        const vExtensions = document.getElementById("view-extensions");
+        const vServices = document.getElementById("view-services");
+        const vSettings = document.getElementById("view-settings");
+        if (vRoster) vRoster.classList.toggle("is-active", isRosterView);
+        if (vProxies) vProxies.classList.toggle("is-active", isProxyView);
         if (vEngine) vEngine.classList.toggle("is-active", isEngineView);
-        document.getElementById("roster-head-controls").classList.toggle("is-hidden", isProxyView || isEngineView);
+        if (vMobile) vMobile.classList.toggle("is-active", isMobileView);
+        if (vUpdates) vUpdates.classList.toggle("is-active", isUpdatesView);
+        if (vAgent) vAgent.classList.toggle("is-active", isAgentView);
+        if (vScripts) vScripts.classList.toggle("is-active", isScriptsView);
+        if (vExtensions) vExtensions.classList.toggle("is-active", isExtensionsView);
+        if (vServices) vServices.classList.toggle("is-active", isServicesView);
+        if (vSettings) vSettings.classList.toggle("is-active", isSettingsView);
 
         const titles = {
           all: "Tất cả hồ sơ",
           running: "Hồ sơ đang chạy",
           isp: "Vượt chặn ISP",
           shield: "Nyxium Shield",
-          proxies: "Kiểm tra Proxy",
-          engine: "Trình duyệt & Mobile",
+          proxies: "Kho & Kiểm tra Proxy",
+          agent: "AI Agent & MCP",
+          scripts: "Scripts Playwright & Lịch chạy",
+          extensions: "Tiện ích mở rộng",
+          services: "Dịch vụ & Kho Runtime",
+          settings: "Cài đặt hệ thống",
+          engine: "Trình duyệt Nyxium",
+          mobile: "Mobile & QR LAN",
+          updates: "Trung tâm Cập nhật",
+          trash: "Thùng rác",
+        };
+        const subs = {
+          proxies: "Quản lý kho proxy, đánh dấu, Change-IP, SSRF & GeoIP",
+          agent: "MCP stdio & Streamable HTTP /mcp với 53 công cụ và két bí mật",
+          scripts: "Kịch bản Playwright JS/Python đa hồ sơ, On-Open và Scheduler",
+          extensions: "Cài tiện ích Chrome Web Store, Mozilla AMO, ZIP/CRX/XPI",
+          services: "Kho trình duyệt xác thực SHA-256 và danh mục dịch vụ",
+          settings: "Ngôn ngữ, Cloud/Local, Workspace, Team, Local API & DPAPI",
+          engine: "Phát hiện, chuyển đổi và tải Chromium Engine",
+          mobile: "Chia sẻ hồ sơ sang iPhone / iPad qua LAN",
+          updates: "Cập nhật Nyxium Desktop & Nyxium Browser",
+          trash: "Khôi phục hoặc xóa vĩnh viễn hồ sơ trong Thùng rác",
         };
         const titleEl = document.getElementById("page-title");
+        const subEl = document.getElementById("page-sub");
         titleEl.textContent = activeGroup ? ("Nhóm / " + activeGroup) : (titles[nav] || "Tất cả hồ sơ");
+        if (subEl && !isRosterView) {
+          subEl.textContent = subs[nav] || "";
+        }
         if (changed) {
           const titleWrap = titleEl.parentElement;
           if (titleWrap) {
@@ -548,7 +673,9 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           animateRosterNext = true;
         }
         renderCurrentView();
+        updateBulkBar();
         syncNavIndicator(!changed);
+        if (folderCleared) void refresh();
       }
 
       document.querySelectorAll(".navitem[data-nav]").forEach((btn) => {
@@ -566,14 +693,15 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           ]);
           proxyPoolItems = poolData.items || [];
           proxyDuplicates = dupData.conflicts || [];
+          renderSidebarCounts();
         } catch (_) {}
 
         const dupWarn = document.getElementById("wb-dup-warnings");
         if (proxyDuplicates.length > 0) {
-          dupWarn.className = "banner-result show";
+          dupWarn.className = "banner-result warn show";
           dupWarn.textContent = "Cảnh báo trùng IP Proxy: " + proxyDuplicates.map((c) => c.hostPort + " (" + c.profileNames.join(", ") + ")").join(" | ");
         } else {
-          dupWarn.className = "banner-result";
+          dupWarn.className = "banner-result warn";
           dupWarn.textContent = "";
         }
 
@@ -801,6 +929,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           main.appendChild(el("div", "engine-candidate-path", cand.path));
           if (cand.version) main.appendChild(el("div", "engine-candidate-path", "Phiên bản " + cand.version));
           row.appendChild(main);
+          const candActions = el("div", "engine-candidate-actions");
           const useBtn = el("button", "btn sm", cand.active ? "Đang dùng" : (cand.exists ? "Dùng engine này" : "Không khả dụng"));
           useBtn.type = "button";
           useBtn.disabled = Boolean(cand.active || !cand.exists || !cand.selectable);
@@ -813,12 +942,40 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
               renderEngineDownload(next.download);
               syncEngineDownloadButtons();
               notify("Đã chọn engine: " + cand.label + " (áp dụng cho lần mở hồ sơ tiếp theo)");
+              if (updatesStatusCache) void loadUpdatesStatus(false);
             } catch (e) {
               notify(e.message, true);
               useBtn.disabled = false;
             }
           };
-          row.appendChild(useBtn);
+          candActions.appendChild(useBtn);
+          if (cand.removable && cand.folderName) {
+            const delBtn = el("button", "btn sm danger", "Xóa");
+            delBtn.type = "button";
+            delBtn.title = "Xóa bản trình duyệt đã tải này khỏi ổ đĩa";
+            delBtn.onclick = async () => {
+              const ok = await openConfirm({
+                title: "Xóa phiên bản trình duyệt",
+                message: "Xóa thư mục trình duyệt đã tải '" + cand.folderName + "' để giải phóng dung lượng ổ đĩa?",
+                confirmLabel: "Xóa bản này",
+                danger: true,
+              });
+              if (!ok) return;
+              delBtn.disabled = true;
+              try {
+                const next = await api("/api/browser-engine/installed/" + encodeURIComponent(cand.folderName), "DELETE");
+                engineStatusCache = next;
+                renderEngineStatus(next);
+                syncEngineDownloadButtons();
+                notify("Đã xóa bản trình duyệt " + cand.folderName);
+              } catch (e) {
+                notify(e.message, true);
+                delBtn.disabled = false;
+              }
+            };
+            candActions.appendChild(delBtn);
+          }
+          row.appendChild(candActions);
           list.appendChild(row);
         }
         if (candidates.length === 0) {
@@ -827,19 +984,73 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         if (prefRow && prefLabel) {
           const hasPref = Boolean(status.preferredPath);
           prefRow.style.display = hasPref ? "flex" : "none";
-          prefLabel.textContent = hasPref ? ("Engine đã lưu: " + status.preferredPath) : "";
+          prefLabel.textContent = hasPref ? ("Đã lưu: " + status.preferredPath) : "";
         }
         if (badge) badge.textContent = status.found ? "OK" : "Thiếu";
+        const stEng = document.getElementById("st-engine-ver");
+        if (stEng) {
+          if (status.version) {
+            const shortVer = status.version.charAt(0).toLowerCase() === "v" ? status.version : ("v" + status.version);
+            stEng.textContent = "Engine " + shortVer + (status.installedTag ? (" (" + status.installedTag + ")") : "");
+          } else if (status.found) {
+            stEng.textContent = "Engine " + (status.activeKind === "nyxium" ? "Nyxium" : "Chromium");
+          } else {
+            stEng.textContent = "Engine chưa cài";
+          }
+        }
+      }
+
+      function collectSelectableEngineBuilds(release) {
+        const items = (release && Array.isArray(release.releases)) ? release.releases : [];
+        const builds = [];
+        for (const item of items) {
+          const assets = (Array.isArray(item.engineAssets) && item.engineAssets.length > 0)
+            ? item.engineAssets
+            : (item.asset ? [item.asset] : []);
+          for (const asset of assets) {
+            builds.push({
+              key: item.tag + "::" + asset.name,
+              tag: item.tag,
+              releaseName: item.name || item.tag,
+              assetName: asset.name,
+              sizeBytes: asset.sizeBytes,
+              publishedAt: item.publishedAt,
+              prerelease: Boolean(item.prerelease),
+              isLatest: Boolean(item.isLatest),
+              hasChecksum: Boolean(item.checksumsUrl),
+              chromiumVersion: item.chromiumVersion || null,
+              installed: Boolean(item.installed),
+              installedFolderName: item.installedFolderName || null,
+              notes: item.notes || null,
+            });
+          }
+        }
+        return builds;
       }
 
       function renderEngineRelease(release) {
         const info = document.getElementById("engine-release-info");
         const btnLatest = document.getElementById("btn-engine-download-latest");
+        const select = document.getElementById("engine-release-select");
+        const listEl = document.getElementById("engine-release-list");
+        const countEl = document.getElementById("engine-release-count");
         if (!info) return;
         info.textContent = "";
+        const builds = collectSelectableEngineBuilds(release);
         if (!release) {
-          info.appendChild(el("div", "engine-meta-line", "Không kiểm tra được bản phát hành mới nhất."));
+          info.appendChild(el("div", "engine-meta-line", "Không kiểm tra được bản phát hành."));
           if (btnLatest) btnLatest.textContent = "Tải bản mới nhất";
+          if (select) {
+            select.textContent = "";
+            const opt = el("option", "", "Không có bản build khả dụng");
+            opt.value = "";
+            select.appendChild(opt);
+          }
+          if (listEl) {
+            listEl.textContent = "";
+            listEl.appendChild(el("div", "engine-meta", "Không tải được danh sách bản build từ GitHub Releases."));
+          }
+          if (countEl) countEl.textContent = "";
           return;
         }
         const addLine = (text) => info.appendChild(el("div", "engine-meta-line", text));
@@ -852,12 +1063,77 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         if (btnLatest) {
           btnLatest.textContent = release.asset && release.tag ? ("Tải bản mới nhất (" + release.tag + ")") : "Tải bản mới nhất";
         }
+        if (select) {
+          const prevVal = select.value;
+          select.textContent = "";
+          if (builds.length === 0) {
+            const opt = el("option", "", "Chưa có bản build Windows (.zip) nào");
+            opt.value = "";
+            select.appendChild(opt);
+          } else {
+            for (const b of builds) {
+              const tags = [];
+              if (b.isLatest) tags.push("Mới nhất");
+              if (b.chromiumVersion) tags.push("Chromium " + b.chromiumVersion);
+              if (b.installed) tags.push("Đã cài");
+              if (b.prerelease) tags.push("Thử nghiệm");
+              const sizeStr = b.sizeBytes ? (" · " + formatByteSize(b.sizeBytes)) : "";
+              const label = b.tag + " · " + b.assetName + sizeStr + (tags.length > 0 ? (" [" + tags.join(", ") + "]") : "");
+              const opt = el("option", "", label);
+              opt.value = b.key;
+              select.appendChild(opt);
+            }
+            if (prevVal && builds.some((b) => b.key === prevVal)) {
+              select.value = prevVal;
+            }
+          }
+        }
+        if (countEl) {
+          countEl.textContent = builds.length > 0 ? (builds.length + " gói build khả dụng") : "0 gói build";
+        }
+        if (listEl) {
+          listEl.textContent = "";
+          const busy = Boolean(engineStatusCache && engineStatusCache.download && engineStatusCache.download.inProgress);
+          if (builds.length === 0) {
+            listEl.appendChild(el("div", "engine-meta", release.message || "Chưa có gói NyxiumEngine Windows (.zip) nào trên GitHub Releases. Bạn có thể dán URL .zip thủ công ở trên."));
+          } else {
+            for (const b of builds) {
+              const card = el("div", "engine-release-item" + (b.isLatest ? " is-latest" : ""));
+              const main = el("div", "engine-release-item-main");
+              const title = el("div", "engine-release-item-title");
+              title.appendChild(el("span", "mono", b.tag));
+              if (b.isLatest) title.appendChild(el("span", "engine-badge accent", "Mới nhất"));
+              if (b.installed) title.appendChild(el("span", "engine-badge ok", "Đã cài"));
+              if (b.chromiumVersion) title.appendChild(el("span", "engine-badge", "Chromium " + b.chromiumVersion));
+              if (b.hasChecksum) title.appendChild(el("span", "engine-badge", "SHA-256"));
+              if (b.prerelease) title.appendChild(el("span", "engine-badge warn", "Thử nghiệm"));
+              main.appendChild(title);
+              const pubDate = b.publishedAt ? b.publishedAt.slice(0, 10) : "";
+              const metaParts = [b.assetName];
+              if (b.sizeBytes) metaParts.push(formatByteSize(b.sizeBytes));
+              if (pubDate) metaParts.push(pubDate);
+              main.appendChild(el("div", "engine-release-item-meta mono", metaParts.join(" · ")));
+              card.appendChild(main);
+              const acts = el("div", "engine-candidate-actions");
+              const dlBtn = el("button", "btn sm" + (b.isLatest ? " primary" : ""), b.installed ? "Tải lại bản này" : "Tải bản này");
+              dlBtn.type = "button";
+              dlBtn.disabled = busy;
+              dlBtn.setAttribute("data-release-dl", "1");
+              dlBtn.onclick = () => {
+                void startEngineDownload({ tag: b.tag, assetName: b.assetName });
+              };
+              acts.appendChild(dlBtn);
+              card.appendChild(acts);
+              listEl.appendChild(card);
+            }
+          }
+        }
       }
 
-      function renderEngineDownload(download) {
-        const wrap = document.getElementById("engine-download-progress");
-        const bar = document.getElementById("engine-progress-bar");
-        const status = document.getElementById("engine-download-status");
+      function renderEngineDownloadInto(download, wrapId, barId, statusId) {
+        const wrap = document.getElementById(wrapId);
+        const bar = document.getElementById(barId);
+        const status = document.getElementById(statusId);
         if (!wrap || !bar || !status) return;
         if (!download || download.phase === "idle") {
           wrap.style.display = "none";
@@ -882,7 +1158,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         let text = "";
         if (phase === "resolving") text = "Đang kiểm tra bản phát hành mới nhất...";
         else if (phase === "downloading") text = "Đang tải " + (download.fileName || "engine") + " · " + formatByteSize(download.receivedBytes) + (download.totalBytes ? (" / " + formatByteSize(download.totalBytes)) : "");
-        else if (phase === "extracting") text = "Đang giải nén gói engine...";
+        else if (phase === "extracting") text = "Đang xác thực SHA-256 & giải nén gói engine...";
         else if (phase === "installing") text = "Đang cài đặt engine vào thư mục ứng dụng...";
         else if (phase === "done") text = "Đã cài đặt " + (download.fileName || "engine") + " và kích hoạt làm trình duyệt mặc định.";
         else if (phase === "error") text = "Tải thất bại: " + (download.error || "Lỗi không xác định");
@@ -890,18 +1166,38 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         status.textContent = text;
       }
 
+      function renderEngineDownload(download) {
+        renderEngineDownloadInto(download, "engine-download-progress", "engine-progress-bar", "engine-download-status");
+        renderEngineDownloadInto(download, "upd-browser-progress", "upd-browser-bar", "upd-browser-msg");
+      }
+
       function syncEngineDownloadButtons() {
         const latest = document.getElementById("btn-engine-download-latest");
+        const selectedBtn = document.getElementById("btn-engine-download-selected");
+        const selectEl = document.getElementById("engine-release-select");
         const urlBtn = document.getElementById("btn-engine-download-url");
         const clearBtn = document.getElementById("btn-engine-clear");
+        const updBrowserBtn = document.getElementById("btn-upd-browser-download");
         const busy = Boolean(engineStatusCache && engineStatusCache.download && engineStatusCache.download.inProgress);
+        const builds = collectSelectableEngineBuilds(engineReleaseCache);
         if (latest) {
           const hasAsset = Boolean(engineReleaseCache && engineReleaseCache.asset);
           latest.disabled = busy || !hasAsset;
           latest.title = hasAsset ? "" : ((engineReleaseCache && engineReleaseCache.message) || "Chưa có gói engine để tải");
         }
+        if (selectEl) selectEl.disabled = busy || builds.length === 0;
+        if (selectedBtn) {
+          const hasSelection = Boolean(selectEl && selectEl.value && builds.length > 0);
+          selectedBtn.disabled = busy || !hasSelection;
+        }
+        document.querySelectorAll('#engine-release-list button[data-release-dl="1"]').forEach((btn) => {
+          btn.disabled = busy;
+        });
         if (urlBtn) urlBtn.disabled = busy;
         if (clearBtn) clearBtn.disabled = busy || !(engineStatusCache && engineStatusCache.preferredPath);
+        if (updBrowserBtn && updatesStatusCache && updatesStatusCache.browser) {
+          updBrowserBtn.disabled = busy || !updatesStatusCache.browser.asset;
+        }
       }
 
       function renderMobileLinks(mobile) {
@@ -979,6 +1275,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
               if (status.download && status.download.phase === "done") {
                 notify("Đã tải và cài đặt trình duyệt Nyxium mới");
                 void loadEngineRelease(false);
+                void loadUpdatesStatus(false);
               } else if (status.download && status.download.phase === "error") {
                 notify("Tải trình duyệt thất bại: " + (status.download.error || ""), true);
               }
@@ -1035,7 +1332,6 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           await Promise.all([
             loadEngineStatus(),
             loadEngineRelease(Boolean(forceRelease)),
-            loadMobileLinks(),
           ]);
         } finally {
           engineRefreshInFlight = false;
@@ -1048,15 +1344,469 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           renderEngineDownload(engineStatusCache.download);
         }
         if (engineReleaseCache) renderEngineRelease(engineReleaseCache);
-        if (mobileLinkCache) renderMobileLinks(mobileLinkCache);
         syncEngineDownloadButtons();
         void refreshEngineView(false);
       }
 
+      function renderMobileView() {
+        if (mobileLinkCache) renderMobileLinks(mobileLinkCache);
+        void loadMobileLinks();
+      }
+
+      function applyAppVersionLabels(appVer, engVer, engTag) {
+        if (appVer) {
+          desktopAppVersion = appVer;
+          const verStr = appVer.charAt(0).toLowerCase() === "v" ? appVer : ("v" + appVer);
+          const sideVer = document.getElementById("app-version-label");
+          const stDesk = document.getElementById("st-desktop-ver");
+          if (sideVer) sideVer.textContent = verStr;
+          if (stDesk) stDesk.textContent = "Desktop " + verStr;
+        }
+        const resolvedVer = engVer || (engineStatusCache && engineStatusCache.version) || "";
+        const resolvedTag = engTag || (engineStatusCache && engineStatusCache.installedTag) || "";
+        const stEng = document.getElementById("st-engine-ver");
+        if (stEng) {
+          if (resolvedVer) {
+            const shortVer = resolvedVer.charAt(0).toLowerCase() === "v" ? resolvedVer : ("v" + resolvedVer);
+            stEng.textContent = "Engine " + shortVer + (resolvedTag ? (" (" + resolvedTag + ")") : "");
+          } else if (engineStatusCache) {
+            stEng.textContent = engineStatusCache.found
+              ? ("Engine " + (engineStatusCache.activeKind === "nyxium" ? "Nyxium" : "Chromium"))
+              : "Engine chưa cài";
+          }
+        }
+      }
+
+      function appendInlineMarkdown(parent, rawText) {
+        const text = String(rawText || "");
+        const tokenRe = /(\`[^\`]+\`|\\*\\*[^*]+\\*\\*)/g;
+        let lastIdx = 0;
+        let match = tokenRe.exec(text);
+        while (match) {
+          if (match.index > lastIdx) {
+            parent.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+          }
+          const tok = match[0];
+          if (tok.startsWith("\`") && tok.endsWith("\`")) {
+            parent.appendChild(el("code", "mono", tok.slice(1, -1)));
+          } else if (tok.startsWith("**") && tok.endsWith("**")) {
+            parent.appendChild(el("strong", "", tok.slice(2, -2)));
+          } else {
+            parent.appendChild(document.createTextNode(tok));
+          }
+          lastIdx = match.index + tok.length;
+          match = tokenRe.exec(text);
+        }
+        if (lastIdx < text.length) {
+          parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+        }
+      }
+
+      function renderMarkdownNotes(container, markdownText) {
+        container.textContent = "";
+        const lines = String(markdownText || "").replace(/\\r\\n/g, "\\n").split("\\n");
+        let activeList = null;
+        const flushList = () => {
+          if (activeList) {
+            container.appendChild(activeList);
+            activeList = null;
+          }
+        };
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim();
+          if (!trimmed) {
+            flushList();
+            continue;
+          }
+          const headingMatch = trimmed.match(/^#{1,4}\\s+(.+)$/);
+          if (headingMatch) {
+            flushList();
+            const h = el("h3", "");
+            appendInlineMarkdown(h, headingMatch[1]);
+            container.appendChild(h);
+            continue;
+          }
+          const bulletMatch = trimmed.match(/^[-*•]\\s+(.+)$/);
+          if (bulletMatch) {
+            if (!activeList) activeList = el("ul", "");
+            const li = el("li", "");
+            appendInlineMarkdown(li, bulletMatch[1]);
+            activeList.appendChild(li);
+            continue;
+          }
+          flushList();
+          const p = el("p", "");
+          appendInlineMarkdown(p, trimmed);
+          container.appendChild(p);
+        }
+        flushList();
+      }
+
+      async function loadAppStatusVersions() {
+        try {
+          const st = await api("/api/status", "GET");
+          applyAppVersionLabels(st.appVersion, st.activeEngineVersion, st.activeEngineTag);
+        } catch (_) {}
+      }
+
+      function stopDesktopUpdatePolling() {
+        if (updatesDownloadTimer) {
+          clearInterval(updatesDownloadTimer);
+          updatesDownloadTimer = null;
+        }
+      }
+
+      function renderDesktopDownloadProgress(dl) {
+        const wrap = document.getElementById("upd-desktop-progress");
+        const bar = document.getElementById("upd-desktop-bar");
+        const msg = document.getElementById("upd-desktop-msg");
+        const applyBtn = document.getElementById("btn-upd-desktop-apply");
+        if (!wrap || !bar || !msg) return;
+        if (!dl || dl.phase === "idle") {
+          wrap.style.display = "none";
+          bar.classList.remove("indeterminate");
+          bar.style.width = "0%";
+          msg.className = "banner-result mono";
+          msg.textContent = "";
+          if (applyBtn) applyBtn.style.display = "none";
+          return;
+        }
+        wrap.style.display = "flex";
+        let pct = 0;
+        let indeterminate = false;
+        if (typeof dl.totalBytes === "number" && dl.totalBytes > 0) {
+          pct = Math.min(100, Math.round((dl.receivedBytes / dl.totalBytes) * 100));
+        } else if (dl.inProgress && dl.phase === "downloading") {
+          indeterminate = true;
+        }
+        if (dl.phase === "ready") pct = 100;
+        bar.classList.toggle("indeterminate", indeterminate);
+        bar.style.width = indeterminate ? "40%" : (pct + "%");
+        let text = "";
+        if (dl.phase === "resolving") text = "Đang lấy gói cập nhật Desktop từ GitHub Releases...";
+        else if (dl.phase === "downloading") text = "Đang tải " + (dl.fileName || "NyxiumManager") + " · " + formatByteSize(dl.receivedBytes) + (dl.totalBytes ? (" / " + formatByteSize(dl.totalBytes)) : "");
+        else if (dl.phase === "verifying") text = "Đang xác thực mã băm SHA-256...";
+        else if (dl.phase === "extracting") text = "Đang giải nén gói NyxiumManager.exe...";
+        else if (dl.phase === "ready") text = "Đã tải & xác thực " + (dl.stagedTag || "") + ". Nhấn Áp dụng & Khởi động lại để hoàn tất.";
+        else if (dl.phase === "error") text = "Tải cập nhật thất bại: " + (dl.error || "Lỗi không xác định");
+        msg.className = "banner-result show mono" + (dl.phase === "error" ? " err" : (dl.phase === "ready" ? " ok" : ""));
+        msg.textContent = text;
+        if (applyBtn) {
+          applyBtn.style.display = dl.phase === "ready" ? "inline-flex" : "none";
+        }
+      }
+
+      function renderUpdatesBadge(status) {
+        const badge = document.getElementById("cnt-updates");
+        const navBtn = document.querySelector('.navitem[data-nav="updates"]');
+        if (!badge) return;
+        badge.classList.remove("nav-badge-alert");
+        if (navBtn) navBtn.classList.remove("has-alert");
+        if (!status) {
+          badge.textContent = "-";
+          return;
+        }
+        if (status.hasAnyUpdate) {
+          const count = (status.desktop && status.desktop.updateAvailable ? 1 : 0) + (status.browser && status.browser.updateAvailable ? 1 : 0);
+          badge.textContent = count > 1 ? ("+" + count + " mới") : "Mới";
+          badge.classList.add("nav-badge-alert");
+          if (navBtn) navBtn.classList.add("has-alert");
+        } else if (status.error) {
+          badge.textContent = "!";
+        } else {
+          badge.textContent = "OK";
+        }
+      }
+
+      function renderUpdatesView(status) {
+        renderUpdatesBadge(status);
+        const summary = document.getElementById("updates-summary-banner");
+        const dBadge = document.getElementById("upd-desktop-badge");
+        const dCur = document.getElementById("upd-desktop-cur");
+        const dLatest = document.getElementById("upd-desktop-latest");
+        const dStatus = document.getElementById("upd-desktop-status");
+        const dMeta = document.getElementById("upd-desktop-meta");
+        const dBtnDl = document.getElementById("btn-upd-desktop-download");
+        const dBtnApply = document.getElementById("btn-upd-desktop-apply");
+        const dGitBox = document.getElementById("upd-desktop-git-box");
+        const dGitMeta = document.getElementById("upd-desktop-git-meta");
+        const dGitPull = document.getElementById("btn-upd-desktop-git-pull");
+
+        const bBadge = document.getElementById("upd-browser-badge");
+        const bCur = document.getElementById("upd-browser-cur");
+        const bLatest = document.getElementById("upd-browser-latest");
+        const bStatus = document.getElementById("upd-browser-status");
+        const bMeta = document.getElementById("upd-browser-meta");
+        const bBtnDl = document.getElementById("btn-upd-browser-download");
+        const notesEl = document.getElementById("upd-release-notes");
+        const notesMeta = document.getElementById("upd-release-notes-meta");
+        if (!summary || !dMeta || !bMeta) return;
+
+        if (!status) {
+          setEngineBanner(summary, "err", "Chưa tải được thông tin cập nhật từ máy chủ cục bộ.");
+          return;
+        }
+        applyAppVersionLabels(status.desktop.currentVersion, status.browser.currentVersion, status.browser.installedTag);
+
+        if (status.error) {
+          setEngineBanner(summary, "warn", "Không thể kiểm tra GitHub Releases lúc này: " + status.error);
+        } else if (status.hasAnyUpdate) {
+          const parts = [];
+          if (status.desktop.updateAvailable && status.desktop.latestTag) parts.push("Nyxium Desktop " + status.desktop.latestTag);
+          if (status.browser.updateAvailable && status.browser.latestTag) parts.push("Nyxium Browser " + status.browser.latestTag);
+          setEngineBanner(summary, "ok", "Có bản cập nhật mới sẵn sàng: " + parts.join(" · "));
+        } else {
+          setEngineBanner(summary, "ok", "Cả Nyxium Desktop và Nyxium Browser đều đang ở phiên bản mới nhất.");
+        }
+
+        const d = status.desktop;
+        if (dCur) dCur.textContent = "v" + d.currentVersion;
+        if (dLatest) dLatest.textContent = d.latestTag || "Chưa rõ";
+        if (dBadge) {
+          dBadge.className = "engine-badge " + (d.updateAvailable ? "accent" : (status.error ? "warn" : "ok"));
+          dBadge.textContent = d.updateAvailable ? "Có bản mới" : (status.error ? "Chưa kiểm tra" : "Mới nhất");
+        }
+        if (dStatus) {
+          if (d.updateAvailable) setEngineBanner(dStatus, "ok", "Đã có Nyxium Desktop " + d.latestTag + " mới hơn phiên bản v" + d.currentVersion + ".");
+          else if (status.error) setEngineBanner(dStatus, "warn", "Dùng phiên bản cục bộ v" + d.currentVersion + " (mất kết nối GitHub).");
+          else setEngineBanner(dStatus, "", "Đang chạy bản mới nhất (v" + d.currentVersion + ").");
+        }
+        dMeta.textContent = "";
+        const addDMeta = (k, v) => {
+          const line = el("div", "engine-meta-line");
+          line.appendChild(el("strong", "", k + ": "));
+          line.appendChild(el("span", "mono", v));
+          dMeta.appendChild(line);
+        };
+        addDMeta("Gói Desktop", d.asset ? (d.asset.name + (d.asset.sizeBytes ? (" (" + formatByteSize(d.asset.sizeBytes) + ")") : "")) : "Chưa có gói NyxiumManager-win-x64.zip");
+        addDMeta("Xác thực SHA-256", d.hasChecksum ? "Tự động kiểm tra với SHA256SUMS.txt" : "Không đính kèm SHA256SUMS.txt");
+        addDMeta("Tệp Desktop Host", d.managerExePath || "Đang chạy ngoài NyxiumManager.exe (chỉ tải về)");
+        if (dBtnDl) {
+          dBtnDl.className = "btn sm" + (d.updateAvailable ? " primary" : "");
+          dBtnDl.disabled = Boolean(!d.asset || (d.download && d.download.inProgress));
+          dBtnDl.textContent = d.updateAvailable && d.latestTag ? ("Tải Desktop " + d.latestTag) : (d.latestTag ? ("Tải lại " + d.latestTag) : "Tải cập nhật Desktop");
+        }
+        if (dBtnApply) {
+          dBtnApply.disabled = !d.canSelfUpdate;
+          dBtnApply.title = d.canSelfUpdate ? "Thay thế NyxiumManager.exe an toàn và khởi động lại" : "Không tìm thấy tệp NyxiumManager.exe đang chạy";
+        }
+        renderDesktopDownloadProgress(d.download);
+        if (d.download && d.download.inProgress) ensureDesktopUpdatePolling();
+
+        if (dGitBox && dGitMeta && dGitPull) {
+          const gw = d.gitWorkspace;
+          if (gw && gw.isGitRepo) {
+            dGitBox.style.display = "flex";
+            const stateText = gw.clean === true ? "Sạch (sẵn sàng git pull --ff-only)" : (gw.clean === false ? "Có thay đổi chưa commit (bị khóa tự pull để an toàn)" : "Không kiểm tra được trạng thái git");
+            dGitMeta.textContent = "Mã nguồn Control Plane chạy từ git cục bộ (" + (gw.branch || "HEAD") + (gw.headShort ? (" @ " + gw.headShort) : "") + ") · " + stateText;
+            dGitPull.disabled = gw.clean !== true;
+          } else {
+            dGitBox.style.display = "none";
+          }
+        }
+
+        const b = status.browser;
+        if (bCur) bCur.textContent = (b.currentVersion || "Chưa có") + (b.installedTag ? (" · " + b.installedTag) : "");
+        if (bLatest) bLatest.textContent = b.latestTag || "Chưa rõ";
+        if (bBadge) {
+          bBadge.className = "engine-badge " + (b.updateAvailable ? "accent" : (status.error ? "warn" : "ok"));
+          bBadge.textContent = b.updateAvailable ? "Có bản mới" : (status.error ? "Chưa kiểm tra" : "Mới nhất");
+        }
+        if (bStatus) {
+          if (b.updateAvailable) setEngineBanner(bStatus, "ok", "Có bản Nyxium Browser " + (b.latestTag || "mới") + " sẵn sàng tải và cài đặt.");
+          else if (!b.currentVersion) setEngineBanner(bStatus, "err", "Chưa phát hiện Nyxium Browser trên máy.");
+          else setEngineBanner(bStatus, "", "Nyxium Browser đang ở bản mới nhất (" + (b.installedTag || b.currentVersion) + ").");
+        }
+        bMeta.textContent = "";
+        const addBMeta = (k, v) => {
+          const line = el("div", "engine-meta-line");
+          line.appendChild(el("strong", "", k + ": "));
+          line.appendChild(el("span", "mono", v));
+          bMeta.appendChild(line);
+        };
+        addBMeta("Gói Engine", b.asset ? (b.asset.name + (b.asset.sizeBytes ? (" (" + formatByteSize(b.asset.sizeBytes) + ")") : "")) : "Chưa có gói NyxiumEngine-win-x64.zip");
+        addBMeta("Xác thực SHA-256", b.hasChecksum ? "Tự động kiểm tra với SHA256SUMS.txt" : "Không đính kèm SHA256SUMS.txt");
+        if (bBtnDl) {
+          const engBusy = Boolean(b.download && b.download.inProgress);
+          bBtnDl.className = "btn sm" + (b.updateAvailable ? " primary" : "");
+          bBtnDl.disabled = Boolean(!b.asset || engBusy);
+          bBtnDl.textContent = b.updateAvailable && b.latestTag ? ("Cập nhật Browser " + b.latestTag) : (b.latestTag ? ("Tải lại " + b.latestTag) : "Cập nhật trình duyệt");
+        }
+        renderEngineDownload(b.download);
+        if (b.download && b.download.inProgress) ensureEngineDownloadPolling();
+
+        if (notesEl && notesMeta) {
+          const notes = d.notes || b.notes || "Chưa có ghi chú phát hành nào trên GitHub Releases.";
+          const noteTag = d.notes ? d.latestTag : b.latestTag;
+          notesMeta.textContent = noteTag ? ("Phiên bản " + noteTag + " · " + status.repo) : status.repo;
+          renderMarkdownNotes(notesEl, notes);
+        }
+      }
+
+      function ensureDesktopUpdatePolling() {
+        if (updatesDownloadTimer) return;
+        updatesDownloadTimer = setInterval(async () => {
+          try {
+            const st = await api("/api/updates/status", "GET");
+            updatesStatusCache = st;
+            renderUpdatesView(st);
+            if (!st.desktop || !st.desktop.download || !st.desktop.download.inProgress) {
+              stopDesktopUpdatePolling();
+              if (st.desktop && st.desktop.download && st.desktop.download.phase === "ready") {
+                notify("Đã tải và xác thực xong bản cập nhật Desktop " + (st.desktop.download.stagedTag || ""));
+              } else if (st.desktop && st.desktop.download && st.desktop.download.phase === "error") {
+                notify("Tải cập nhật Desktop thất bại: " + (st.desktop.download.error || ""), true);
+              }
+            }
+          } catch (_) {
+            stopDesktopUpdatePolling();
+          }
+        }, 700);
+      }
+
+      async function loadUpdatesStatus(refresh) {
+        if (updatesRefreshInFlight && !refresh) return;
+        updatesRefreshInFlight = true;
+        try {
+          const st = await api("/api/updates/status" + (refresh ? "?refresh=1" : ""), "GET");
+          updatesStatusCache = st;
+          renderUpdatesView(st);
+        } catch (e) {
+          renderUpdatesBadge(null);
+          if (activeNav === "updates") {
+            const summary = document.getElementById("updates-summary-banner");
+            if (summary) setEngineBanner(summary, "err", "Không kiểm tra được cập nhật: " + e.message);
+          }
+        } finally {
+          updatesRefreshInFlight = false;
+        }
+      }
+
+      document.getElementById("btn-updates-check").onclick = async () => {
+        await loadUpdatesStatus(true);
+        notify("Đã kiểm tra phiên bản mới nhất trên GitHub Releases");
+      };
+
+      document.getElementById("btn-updates-open-releases").onclick = () => {
+        const url = updatesStatusCache && updatesStatusCache.releasesUrl
+          ? updatesStatusCache.releasesUrl
+          : "https://github.com/Thanhh2615/nyxium-browser/releases";
+        openExternalLink(url);
+      };
+
+      document.getElementById("btn-upd-desktop-download").onclick = async () => {
+        const btn = document.getElementById("btn-upd-desktop-download");
+        if (btn) btn.disabled = true;
+        try {
+          const progress = await api("/api/updates/desktop/download", "POST", {});
+          renderDesktopDownloadProgress(progress);
+          ensureDesktopUpdatePolling();
+          notify("Bắt đầu tải gói cập nhật Nyxium Desktop");
+        } catch (e) {
+          notify(e.message, true);
+          void loadUpdatesStatus(false);
+        }
+      };
+
+      let applyDesktopInFlight = false;
+      document.getElementById("btn-upd-desktop-apply").onclick = async () => {
+        if (applyDesktopInFlight) return;
+        const ok = await openConfirm({
+          title: "Áp dụng cập nhật Nyxium Desktop",
+          message: "Ứng dụng Nyxium Desktop sẽ đóng tạm thời để thay thế NyxiumManager.exe (có sao lưu tự khôi phục nếu lỗi) rồi tự động mở lại.",
+          confirmLabel: "Cập nhật & Khởi động lại",
+          danger: false,
+        });
+        if (!ok) return;
+        const applyBtn = document.getElementById("btn-upd-desktop-apply");
+        applyDesktopInFlight = true;
+        if (applyBtn) applyBtn.disabled = true;
+        const doApply = async (force) => {
+          const res = await fetch("/api/updates/desktop/apply", {
+            method: "POST",
+            headers: { "X-Nyxium-Token": TOKEN, "Content-Type": "application/json" },
+            body: JSON.stringify({ force: Boolean(force) }),
+          });
+          const data = await res.json();
+          if (res.status === 409 && !force) {
+            const forceOk = await openConfirm({
+              title: "Có hồ sơ trình duyệt đang mở",
+              message: (data && data.error && data.error.message) || "Đang có hồ sơ chạy. Bạn vẫn muốn đóng Nyxium Desktop để cập nhật ngay?",
+              confirmLabel: "Vẫn cập nhật",
+              danger: true,
+            });
+            if (forceOk) await doApply(true);
+            return;
+          }
+          if (!res.ok) {
+            throw new Error((data && data.error && data.error.message) || ("HTTP " + res.status));
+          }
+          if (webviewHost) {
+            notify("Đang áp dụng bản cập nhật " + (data.stagedTag || "") + " và khởi động lại Desktop...");
+            setTimeout(() => {
+              webviewHost.postMessage({ type: "nyxium-window", action: "restart-for-update" });
+            }, 450);
+          } else {
+            notify("Đã chuẩn bị cập nhật " + (data.stagedTag || "") + ". Hãy đóng cửa sổ NyxiumManager.exe nếu đang mở để hoàn tất thay thế.");
+          }
+        };
+        try {
+          await doApply(false);
+        } catch (e) {
+          notify(e.message, true);
+        } finally {
+          applyDesktopInFlight = false;
+          if (applyBtn && updatesStatusCache && updatesStatusCache.desktop) {
+            applyBtn.disabled = !updatesStatusCache.desktop.canSelfUpdate;
+          }
+        }
+      };
+
+      document.getElementById("btn-upd-desktop-git-pull").onclick = async () => {
+        const ok = await openConfirm({
+          title: "Đồng bộ mã nguồn Control Plane",
+          message: "Chạy lệnh git pull --ff-only trong thư mục kho mã nguồn cục bộ? Lệnh sẽ tự từ chối nếu có thay đổi chưa commit.",
+          confirmLabel: "Chạy git pull",
+          danger: false,
+        });
+        if (!ok) return;
+        const btn = document.getElementById("btn-upd-desktop-git-pull");
+        if (btn) btn.disabled = true;
+        try {
+          const r = await api("/api/updates/desktop/git-pull", "POST", {});
+          notify(r.updated ? "Đã cập nhật mã nguồn Control Plane. Hãy khởi động lại ứng dụng để áp dụng." : "Mã nguồn Control Plane đã là bản mới nhất.");
+          await loadUpdatesStatus(true);
+        } catch (e) {
+          notify(e.message, true);
+          await loadUpdatesStatus(false);
+        }
+      };
+
+      document.getElementById("btn-upd-desktop-git-copy").onclick = async () => {
+        const ok = await copyToClipboard("git pull --ff-only");
+        notify(ok ? "Đã sao chép lệnh git pull --ff-only" : "Không sao chép được lệnh", !ok);
+      };
+
+      document.getElementById("btn-upd-browser-download").onclick = () => {
+        void startEngineDownload({});
+      };
+
+      document.getElementById("btn-upd-browser-builds").onclick = () => {
+        selectView("engine", null);
+        activateSubtab("engine-subtabs", "engine-tab-download");
+      };
+
+      document.getElementById("btn-upd-browser-manage").onclick = () => {
+        selectView("engine", null);
+        activateSubtab("engine-subtabs", "engine-tab-installed");
+      };
+
       async function startEngineDownload(payload) {
         const latest = document.getElementById("btn-engine-download-latest");
+        const selectedBtn = document.getElementById("btn-engine-download-selected");
         const urlBtn = document.getElementById("btn-engine-download-url");
         if (latest) latest.disabled = true;
+        if (selectedBtn) selectedBtn.disabled = true;
         if (urlBtn) urlBtn.disabled = true;
         try {
           const progress = await api("/api/browser-engine/download", "POST", payload);
@@ -1064,7 +1814,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           renderEngineDownload(progress);
           syncEngineDownloadButtons();
           ensureEngineDownloadPolling();
-          notify("Bắt đầu tải gói trình duyệt");
+          notify("Bắt đầu tải gói trình duyệt" + (payload && payload.tag ? (" " + payload.tag) : ""));
         } catch (e) {
           notify(e.message, true);
           syncEngineDownloadButtons();
@@ -1096,6 +1846,23 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
 
       document.getElementById("btn-engine-download-latest").onclick = () => {
         void startEngineDownload({});
+      };
+
+      document.getElementById("btn-engine-download-selected").onclick = () => {
+        const selectEl = document.getElementById("engine-release-select");
+        const raw = selectEl ? selectEl.value : "";
+        if (!raw) {
+          notify("Hãy chọn một phiên bản build để tải", true);
+          return;
+        }
+        const sepIdx = raw.indexOf("::");
+        const tag = sepIdx >= 0 ? raw.slice(0, sepIdx) : raw;
+        const assetName = sepIdx >= 0 ? raw.slice(sepIdx + 2) : undefined;
+        void startEngineDownload(assetName ? { tag, assetName } : { tag });
+      };
+
+      document.getElementById("engine-release-select").onchange = () => {
+        syncEngineDownloadButtons();
       };
 
       document.getElementById("btn-engine-download-url").onclick = () => {
@@ -1166,6 +1933,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
             p.customNo || "",
             p.name,
             p.group || "",
+            JSON.stringify(p.tags || []),
             p.fingerprint.os,
             p.fingerprint.locale,
             String(p.fingerprintSeed || 0),
@@ -1297,6 +2065,12 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           const nWrap = el("div", "name-cell");
           const nTop = el("div", "name-top");
           nTop.appendChild(el("span", "n", p.name));
+          if (p.browserRuntime && p.browserRuntime !== "nyxium") {
+            const rtShortMap = { "chromium-159": "C159", "firefox-159": "FF159", "cloakbrowser": "Cloak" };
+            const rtBadge = el("span", "chip-quiet chip-warm mono", rtShortMap[p.browserRuntime] || p.browserRuntime);
+            rtBadge.title = "Runtime: " + p.browserRuntime;
+            nTop.appendChild(rtBadge);
+          }
           if (isRunning) {
             const liveBadge = el("span", "live-pid");
             liveBadge.appendChild(el("span", "dot-live"));
@@ -1307,6 +2081,31 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           const osShort = p.fingerprint.os === "windows" ? "Win" : (p.fingerprint.os === "macos" ? "Mac" : "Linux");
           const seedStr = p.fingerprintSeed ? ("Seed " + p.fingerprintSeed) : "Seed -";
           nWrap.appendChild(el("div", "name-sub", p.id + " · " + seedStr + " · " + osShort + " (" + p.fingerprint.locale + ")"));
+          if (p.notes) {
+            const noteLine = el("div", "name-sub", String(p.notes).slice(0, 80));
+            noteLine.style.color = "var(--muted)";
+            nWrap.appendChild(noteLine);
+          }
+          if ((p.tags && p.tags.length) || p.hasTotp) {
+            const tags = el("div", "profile-tag-list");
+            if (p.hasTotp) {
+              const totpBtn = el("button", "ctl-pill warm mono totp-chip", "2FA TOTP");
+              totpBtn.type = "button";
+              totpBtn.title = "Bấm để lấy và sao chép mã 2FA TOTP";
+              totpBtn.onclick = async (ev) => {
+                ev.stopPropagation();
+                try {
+                  const res = await api("/api/profiles/" + encodeURIComponent(p.id) + "/totp", "GET");
+                  totpBtn.textContent = res.code + " (" + res.secondsRemaining + "s)";
+                  try { await navigator.clipboard.writeText(res.code); } catch (_) {}
+                  notify("2FA " + p.name + ": " + res.code + " (còn " + res.secondsRemaining + "s)");
+                } catch (err) { notify(err.message, true); }
+              };
+              tags.appendChild(totpBtn);
+            }
+            for (const tag of (p.tags || [])) tags.appendChild(el("span", "chip-quiet", tag));
+            nWrap.appendChild(tags);
+          }
           tdName.appendChild(nWrap);
 
           // 4. Group
@@ -1502,7 +2301,47 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
               mShare.appendChild(lSh);
               mShare.onclick = () => { closePopover(); openLanShareModal(p); };
 
-              menu.append(mWarmup, mShare);
+              const mFront = el("button", "pop-item");
+              mFront.type = "button";
+              const lFr = el("span", "pop-item-left");
+              lFr.append(svgIcon("monitor", true), document.createTextNode("Đưa cửa sổ lên trước"));
+              mFront.appendChild(lFr);
+              mFront.onclick = async () => {
+                closePopover();
+                try {
+                  const r = await api("/api/profiles/" + encodeURIComponent(p.id) + "/bring-to-front", "POST", {});
+                  notify(r.focused ? ("Đã đưa " + p.name + " lên trước") : "Hồ sơ chưa chạy hoặc không hỗ trợ focus");
+                } catch (err) { notify(err.message, true); }
+              };
+
+              const mCache = el("button", "pop-item");
+              mCache.type = "button";
+              const lCa = el("span", "pop-item-left");
+              lCa.append(svgIcon("trash", true), document.createTextNode("Xóa bộ nhớ đệm (Cache)"));
+              mCache.appendChild(lCa);
+              mCache.onclick = async () => {
+                closePopover();
+                try {
+                  const r = await api("/api/profiles/" + encodeURIComponent(p.id) + "/delete-cache", "POST", {});
+                  notify("Đã dọn cache " + p.name + " (" + r.removed.length + " mục)");
+                } catch (err) { notify(err.message, true); }
+              };
+
+              const mPort = el("button", "pop-item");
+              mPort.type = "button";
+              const lPo = el("span", "pop-item-left");
+              lPo.append(svgIcon("download", true), document.createTextNode("Xuất hồ sơ Portable JSON"));
+              mPort.appendChild(lPo);
+              mPort.onclick = async () => {
+                closePopover();
+                try {
+                  const r = await api("/api/profiles/" + encodeURIComponent(p.id) + "/portable", "GET");
+                  downloadJsonFile(p.id + ".portable.json", r);
+                  notify("Đã xuất Portable JSON cho " + p.name);
+                } catch (err) { notify(err.message, true); }
+              };
+
+              menu.append(mWarmup, mShare, mFront, mCache, mPort);
 
               if (p.proxy) {
                 const mAlign = el("button", "pop-item");
@@ -1542,21 +2381,21 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
               const mDel = el("button", "pop-item danger");
               mDel.type = "button";
               const lDel = el("span", "pop-item-left");
-              lDel.append(svgIcon("trash", true), document.createTextNode("Xóa hồ sơ"));
+              lDel.append(svgIcon("trash", true), document.createTextNode("Chuyển vào Thùng rác"));
               mDel.appendChild(lDel);
               mDel.onclick = async () => {
                 closePopover();
                 const ok = await openConfirm({
-                  title: "Xóa hồ sơ",
-                  message: "Bạn có chắc muốn xóa vĩnh viễn hồ sơ " + p.name + " (" + p.id + ")?",
-                  confirmLabel: "Xóa hồ sơ",
+                  title: "Chuyển vào Thùng rác",
+                  message: "Chuyển hồ sơ " + p.name + " vào Thùng rác? Bạn có thể khôi phục dữ liệu và nhóm cũ.",
+                  confirmLabel: "Chuyển vào Thùng rác",
                   danger: true,
                 });
                 if (!ok) return;
                 try {
-                  await api("/api/profiles/" + encodeURIComponent(p.id), "DELETE");
+                  await api("/api/profiles/" + encodeURIComponent(p.id) + "/trash", "POST");
                   selectedIds.delete(p.id);
-                  notify("Đã xóa " + p.name);
+                  notify("Đã chuyển " + p.name + " vào Thùng rác");
                   await refresh();
                 } catch (err) { notify(err.message, true); }
               };
@@ -1591,6 +2430,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           tr.append(tdChk, tdNo, tdName, tdGroup, tdProxy, tdIsp, tdShield, tdAct);
           elBody.appendChild(tr);
         }
+        if (typeof applyColumnVisibility === "function") applyColumnVisibility();
       }
 
       async function triggerNewIdentity(p) {
@@ -1611,26 +2451,184 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         } catch (err) { notify(err.message, true); }
       }
 
+      const trashLimit = 20;
+      let trashOffset = 0;
+      let trashBusy = false;
+      const trashStatus = document.getElementById("trash-status");
+      const trashRows = document.getElementById("trash-rows");
+      const trashPrev = document.getElementById("trash-prev");
+      const trashNext = document.getElementById("trash-next");
+
+      async function restoreTrashProfile(profile, button) {
+        if (trashBusy || button.disabled) return;
+        button.disabled = true;
+        trashBusy = true;
+        let restored = false;
+        try {
+          await api("/api/profiles/" + encodeURIComponent(profile.id) + "/restore", "POST");
+          restored = true;
+          notify("Đã khôi phục " + profile.name);
+          await refresh(true);
+        } catch (error) {
+          notify(error.message, true);
+        } finally {
+          trashBusy = false;
+          button.disabled = false;
+        }
+        if (restored && activeNav === "trash") {
+          await loadTrashPage(trashOffset);
+          trashStatus.focus();
+        }
+      }
+
+      function renderTrashPage(page) {
+        trashOffset = page.offset;
+        trashRows.replaceChildren();
+        if (!page.items || page.items.length === 0) {
+          const emptyTr = el("tr");
+          const emptyTd = el("td");
+          emptyTd.colSpan = 4;
+          emptyTd.style.textAlign = "center";
+          emptyTd.style.padding = "32px 16px";
+          emptyTd.style.borderBottom = "none";
+          const box = el("div", "emptystate");
+          const glyph = el("div", "glyph");
+          glyph.appendChild(svgIcon("trash"));
+          box.appendChild(glyph);
+          box.appendChild(el("strong", "", "Thùng rác đang trống"));
+          box.appendChild(el("p", "", "Các hồ sơ đã xóa sẽ lưu tạm tại đây để khôi phục hoặc xóa vĩnh viễn."));
+          emptyTd.appendChild(box);
+          emptyTr.appendChild(emptyTd);
+          trashRows.appendChild(emptyTr);
+        }
+        for (const profile of page.items) {
+          const row = el("tr");
+          const restoreCell = el("td");
+          restoreCell.style.textAlign = "right";
+          restoreCell.style.paddingRight = "16px";
+          const acts = el("div", "rowactions");
+          const restore = el("button", "btn sm", "Khôi phục");
+          restore.type = "button";
+          restore.setAttribute("aria-label", "Khôi phục " + profile.name);
+          restore.onclick = () => restoreTrashProfile(profile, restore);
+          const purge = el("button", "btn sm danger", "Xóa vĩnh viễn");
+          purge.type = "button";
+          purge.onclick = async () => {
+            const ok = await openConfirm({ title: "Xóa vĩnh viễn", message: "Xóa hoàn toàn hồ sơ " + profile.name + " khỏi ổ đĩa?", confirmLabel: "Xóa vĩnh viễn", danger: true });
+            if (!ok) return;
+            try {
+              await api("/api/profiles/" + encodeURIComponent(profile.id) + "/purge", "POST", {});
+              notify("Đã xóa vĩnh viễn " + profile.name);
+              await loadTrashPage(trashOffset);
+            } catch (err) { notify(err.message, true); }
+          };
+          acts.append(restore, purge);
+          restoreCell.appendChild(acts);
+          row.append(el("td", "", profile.name), el("td", "", profile.group || "Không nhóm"),
+            el("td", "mono", new Date(profile.trashedAt).toLocaleString("vi-VN")), restoreCell);
+          trashRows.appendChild(row);
+        }
+        trashStatus.textContent = page.total ? (page.offset + 1) + "–" + (page.offset + page.items.length) + " / " + page.total + " hồ sơ" : "Thùng rác trống.";
+        trashPrev.disabled = page.offset === 0;
+        trashNext.disabled = page.offset + page.items.length >= page.total;
+      }
+
+      async function loadTrashPage(offset) {
+        if (trashBusy) return;
+        trashBusy = true;
+        trashRows.replaceChildren();
+        trashPrev.disabled = true;
+        trashNext.disabled = true;
+        trashStatus.textContent = "Đang tải Thùng rác…";
+        try {
+          const url = "/api/profile-trash?limit=" + trashLimit + "&offset=";
+          const page = await api(url + offset, "GET");
+          const lastOffset = Math.max(0, Math.floor((page.total - 1) / trashLimit) * trashLimit);
+          renderTrashPage(offset > lastOffset ? await api(url + lastOffset, "GET") : page);
+        } catch (error) {
+          trashStatus.textContent = "Không tải được Thùng rác: " + error.message;
+        } finally {
+          trashBusy = false;
+        }
+      }
+      trashPrev.onclick = () => loadTrashPage(Math.max(0, trashOffset - trashLimit));
+      trashNext.onclick = () => loadTrashPage(trashOffset + trashLimit);
+
       function renderCurrentView() {
         renderSidebarCounts();
         if (activeNav === "proxies" && activeGroup === null) {
           renderProxyWorkbench();
+          if (typeof renderProxyToolsPanel === "function") void renderProxyToolsPanel();
+        } else if (activeNav === "agent" && activeGroup === null) {
+          if (typeof renderAgentView === "function") void renderAgentView();
+        } else if (activeNav === "scripts" && activeGroup === null) {
+          if (typeof renderScriptsView === "function") void renderScriptsView();
+        } else if (activeNav === "extensions" && activeGroup === null) {
+          if (typeof renderExtensionsView === "function") void renderExtensionsView();
+        } else if (activeNav === "services" && activeGroup === null) {
+          if (typeof renderServicesView === "function") void renderServicesView();
+        } else if (activeNav === "settings" && activeGroup === null) {
+          if (typeof renderSettingsView === "function") void renderSettingsView();
         } else if (activeNav === "engine" && activeGroup === null) {
           renderEngineView();
+        } else if (activeNav === "mobile" && activeGroup === null) {
+          renderMobileView();
+        } else if (activeNav === "updates" && activeGroup === null) {
+          if (updatesStatusCache) renderUpdatesView(updatesStatusCache);
+          void loadUpdatesStatus(false);
+        } else if (activeNav === "trash" && activeGroup === null) {
+          void loadTrashPage(0);
         } else {
           renderRoster();
+          if (typeof updateRosterPagerUi === "function") updateRosterPagerUi();
         }
       }
 
-      async function refresh() {
+      let lastMobileSelectSig = "";
+
+      function syncMobileProfileSelectOnly() {
+        const select = document.getElementById("mobile-profile-select");
+        if (!select) return;
+        const sig = profiles.map((p) => p.id + ":" + p.name).join("|");
+        if (sig === lastMobileSelectSig) return;
+        lastMobileSelectSig = sig;
+        const prev = select.value;
+        select.textContent = "";
+        if (profiles.length === 0) {
+          const opt = el("option", "", "Chưa có hồ sơ để chia sẻ");
+          opt.value = "";
+          select.appendChild(opt);
+        } else {
+          for (const p of profiles) {
+            const opt = el("option", "", p.name + " (" + p.id + ")");
+            opt.value = p.id;
+            select.appendChild(opt);
+          }
+          if (prev && profiles.some((p) => p.id === prev)) select.value = prev;
+        }
+      }
+
+      async function refresh(fromAutoPoll) {
         try {
-          const data = await api("/api/profiles?limit=50&offset=0", "GET");
+          const lim = typeof rosterPageSize === "number" ? rosterPageSize : 50;
+          const off = typeof rosterPageOffset === "number" ? rosterPageOffset : 0;
+          const folderQ = (typeof activeFolderId === "string" && activeFolderId) ? ("&folderId=" + encodeURIComponent(activeFolderId)) : "";
+          const listUrl = (lim === 50 && off === 0 && !folderQ)
+            ? "/api/profiles?limit=50&offset=0"
+            : "/api/profiles?ui=1&limit=" + lim + "&offset=" + off + folderQ;
+          const data = await api(listUrl, "GET");
           profiles = data.items || [];
+          if (typeof rosterTotal === "number") rosterTotal = Number(data.total || profiles.length);
           const validSet = new Set(profiles.map((p) => p.id));
           selectedIds.forEach((id) => {
             if (!validSet.has(id)) selectedIds.delete(id);
           });
           renderSyncControls();
+          if (fromAutoPoll && isToolNav(activeNav)) {
+            renderSidebarCounts();
+            if (activeNav === "mobile") syncMobileProfileSelectOnly();
+            return;
+          }
           renderCurrentView();
         } catch (e) {
           notify("Lỗi tải danh sách: " + e.message, true);
@@ -1663,9 +2661,47 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         renderRoster();
       };
 
+      const bulkGroupForm = document.getElementById("bulk-group-form");
+      const bulkGroupButton = document.getElementById("btn-bulk-group");
+      const bulkGroupInput = document.getElementById("bulk-group-name");
+      const bulkGroupSubmit = document.getElementById("bulk-group-submit");
+      function closeBulkGroupForm() {
+        bulkGroupForm.hidden = true;
+        bulkGroupButton.setAttribute("aria-expanded", "false");
+      }
+      bulkGroupButton.onclick = () => {
+        if (!selectedIds.size || bulkGroupSubmit.disabled) return;
+        bulkGroupForm.hidden = false;
+        bulkGroupButton.setAttribute("aria-expanded", "true");
+        bulkGroupInput.value = "";
+        bulkGroupInput.focus();
+      };
+      document.getElementById("bulk-group-cancel").onclick = () => {
+        closeBulkGroupForm();
+        bulkGroupButton.focus();
+      };
+      bulkGroupForm.onsubmit = async (event) => {
+        event.preventDefault();
+        if (bulkGroupSubmit.disabled || !selectedIds.size) return;
+        const ids = Array.from(selectedIds);
+        bulkGroupSubmit.disabled = true;
+        try {
+          const result = await api("/api/profiles/bulk/group", "POST", { ids, group: bulkGroupInput.value.trim() || null });
+          closeBulkGroupForm();
+          if (!isToolNav(activeNav)) bulkGroupButton.focus();
+          notify("Đã chuyển nhóm " + result.updated + " hồ sơ; giữ nguyên " + result.unchanged);
+          await refresh();
+        } catch (error) {
+          notify(error.message, true);
+        } finally {
+          bulkGroupSubmit.disabled = false;
+        }
+      };
+
       // Bulk Actions
       document.getElementById("btn-bulk-clear").onclick = () => {
         selectedIds.clear();
+        closeBulkGroupForm();
         renderRoster();
       };
       document.getElementById("btn-bulk-launch").onclick = async () => {
@@ -1915,10 +2951,19 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           fId.value = p.id;
           document.getElementById("f-custom-no").value = p.customNo || "";
           document.getElementById("f-group").value = p.group || "";
+          document.getElementById("f-profile-tags").value = (p.tags || []).join("\\n");
           document.getElementById("f-os").value = p.fingerprint.os;
           document.getElementById("f-country").value = deriveCountryFromFingerprint(p.fingerprint);
           document.getElementById("f-noise").value = p.fingerprint.noiseStrategy;
           document.getElementById("f-webrtc").value = p.fingerprint.webrtcPolicy;
+          if (document.getElementById("f-runtime")) document.getElementById("f-runtime").value = p.browserRuntime || "nyxium";
+          if (document.getElementById("f-folder")) document.getElementById("f-folder").value = p.folderId || "";
+          if (document.getElementById("f-platform")) document.getElementById("f-platform").value = p.platform || "";
+          if (document.getElementById("f-totp")) document.getElementById("f-totp").value = "";
+          if (document.getElementById("f-username")) document.getElementById("f-username").value = p.username || "";
+          if (document.getElementById("f-password")) document.getElementById("f-password").value = "";
+          if (document.getElementById("f-email")) document.getElementById("f-email").value = p.email || "";
+          if (document.getElementById("f-email-pass")) document.getElementById("f-email-pass").value = "";
           document.getElementById("f-proxy-mode").value = p.proxy ? p.proxy.protocol : "direct";
           document.getElementById("f-proxy-host").value = p.proxy ? p.proxy.host : "";
           document.getElementById("f-proxy-port").value = p.proxy ? String(p.proxy.port) : "";
@@ -1952,10 +2997,19 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           fId.value = "";
           document.getElementById("f-custom-no").value = "";
           document.getElementById("f-group").value = "Default";
+          document.getElementById("f-profile-tags").value = "";
           document.getElementById("f-os").value = "windows";
           document.getElementById("f-country").value = "US";
           document.getElementById("f-noise").value = "zero-pixel-noise";
           document.getElementById("f-webrtc").value = "disable_non_proxied_udp";
+          if (document.getElementById("f-runtime")) document.getElementById("f-runtime").value = "nyxium";
+          if (document.getElementById("f-folder")) document.getElementById("f-folder").value = (typeof activeFolderId === "string" && activeFolderId) ? activeFolderId : "";
+          if (document.getElementById("f-platform")) document.getElementById("f-platform").value = "";
+          if (document.getElementById("f-totp")) document.getElementById("f-totp").value = "";
+          if (document.getElementById("f-username")) document.getElementById("f-username").value = "";
+          if (document.getElementById("f-password")) document.getElementById("f-password").value = "";
+          if (document.getElementById("f-email")) document.getElementById("f-email").value = "";
+          if (document.getElementById("f-email-pass")) document.getElementById("f-email-pass").value = "";
           document.getElementById("f-proxy-mode").value = "direct";
           document.getElementById("f-proxy-host").value = "";
           document.getElementById("f-proxy-port").value = "";
@@ -2002,7 +3056,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       elDrawerBackdrop.onclick = (e) => {
         if (e.target === elDrawerBackdrop) closeDrawer();
       };
-      document.getElementById("btn-refresh").onclick = refresh;
+      document.getElementById("btn-refresh").onclick = () => activeNav === "trash" ? loadTrashPage(trashOffset) : refresh();
       document.getElementById("btn-drawer-new-id").onclick = () => {
         if (editingSnapshot) triggerNewIdentity(editingSnapshot);
       };
@@ -2117,11 +3171,20 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           id: document.getElementById("f-id").value.trim() || undefined,
           customNo: document.getElementById("f-custom-no").value.trim(),
           group: document.getElementById("f-group").value.trim(),
+          tags: document.getElementById("f-profile-tags").value.split("\\n").map((tag) => tag.trim()).filter(Boolean),
           name: document.getElementById("f-name").value.trim(),
           os: document.getElementById("f-os").value,
           countryCode: document.getElementById("f-country").value,
           noiseStrategy: document.getElementById("f-noise").value,
           webrtcPolicy: document.getElementById("f-webrtc").value,
+          browserRuntime: document.getElementById("f-runtime") ? document.getElementById("f-runtime").value : "nyxium",
+          folderId: document.getElementById("f-folder") ? (document.getElementById("f-folder").value || null) : null,
+          platform: document.getElementById("f-platform") ? document.getElementById("f-platform").value.trim() : "",
+          ...(document.getElementById("f-totp") && document.getElementById("f-totp").value.trim() ? { totpSecret: document.getElementById("f-totp").value.trim() } : {}),
+          username: document.getElementById("f-username") ? document.getElementById("f-username").value.trim() : "",
+          ...(document.getElementById("f-password") && document.getElementById("f-password").value ? { password: document.getElementById("f-password").value } : {}),
+          email: document.getElementById("f-email") ? document.getElementById("f-email").value.trim() : "",
+          ...(document.getElementById("f-email-pass") && document.getElementById("f-email-pass").value ? { emailPassword: document.getElementById("f-email-pass").value } : {}),
           notes: document.getElementById("f-notes").value,
           bookmarks: drawerBookmarks,
           proxy: proxyPayload,
@@ -2157,6 +3220,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           }
           closeDrawer();
           await refresh();
+          if (typeof loadFolders === "function") void loadFolders();
         } catch (e) {
           notify(e.message, true);
         }
@@ -2541,8 +3605,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         const items = [
           { label: "Tạo hồ sơ mới", meta: "Action", run: () => openDrawer(null) },
           { label: "Tạo từ mẫu / Nhập .nyxpack", meta: "Template / Pack", run: () => openImportOrTemplateModal() },
-          { label: "Mở Kho Proxy tập trung", meta: "View", run: () => selectView("proxies", null) },
-          { label: "Trình duyệt & Mobile (Engine, tải bản mới, QR LAN)", meta: "View", run: () => selectView("engine", null) },
+          { label: "Mở Kho & Kiểm tra Proxy", meta: "View", run: () => selectView("proxies", null) },
+          { label: "Mở Quản lý Trình duyệt (Engine)", meta: "View", run: () => selectView("engine", null) },
+          { label: "Mở Mobile & QR LAN (iPhone / iPad)", meta: "View", run: () => selectView("mobile", null) },
+          { label: "Mở Trung tâm Cập nhật (Desktop & Browser)", meta: "Updates", run: () => selectView("updates", null) },
           { label: "Bật / Tắt thanh Đồng bộ cửa sổ", meta: "Sync", run: () => { elSyncBar.classList.toggle("open"); renderSyncControls(); } },
         ];
         profiles.forEach((p) => {
@@ -2644,6 +3710,11 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
             elImportModal.classList.remove("open");
             return;
           }
+          const elIoModal = document.getElementById("io-parity-modal");
+          if (elIoModal && elIoModal.classList.contains("open")) {
+            elIoModal.classList.remove("open");
+            return;
+          }
           if (elConfirmBackdrop.classList.contains("open")) {
             closeConfirm(false);
             return;
@@ -2660,7 +3731,9 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
         const tag = (e.target && e.target.tagName) || "";
         if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
           e.preventDefault();
-          if (activeNav === "proxies") selectView("all", null);
+          if (isToolNav(activeNav)) {
+            selectView("all", null);
+          }
           elSearch.focus();
         }
       });
@@ -2673,10 +3746,14 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
           syncThemeThumb(true);
         });
       }
+      /*__NYXIUM_PARITY_INIT__*/
       refresh();
+      void loadAppStatusVersions();
+      void loadEngineStatus();
+      void loadUpdatesStatus(false);
       setInterval(() => {
         if (autoPoll && !elDrawerBackdrop.classList.contains("open") && !elPopover.classList.contains("open")) {
-          refresh();
+          refresh(true);
         }
       }, 4500);
     })();`;

@@ -13,7 +13,9 @@ import {
 } from "../../control_plane/src/runtime/process_orchestrator";
 import { ProfileStore } from "../../control_plane/src/runtime/profile_store";
 import {
+  alignUserAgentToBuildVersion,
   buildRuntimeConfigMap,
+  computeChromiumGreaseBrand,
   decodeRuntimeConfigLine,
   encodeRuntimeConfigLine,
 } from "../../control_plane/src/runtime/profile_runtime_config";
@@ -74,6 +76,30 @@ describe("Nyxium Bot-Check Prevention & Runtime Fingerprint Bridge", () => {
     const cfgNoisy = buildRuntimeConfigMap(noisyProfile);
     expect(cfgNoisy["nyx_core.canvas.mode"]).toBe("noise");
     expect(cfgNoisy["nyx_core.audio_context.mode"]).toBe("noise");
+
+    // GREASE formula matches Chromium user_agent_utils.cc and active engine version syncs UA + fullversion
+    expect(computeChromiumGreaseBrand(154)).toEqual({
+      brand: "Not A(Brand",
+      version: "99",
+      fullVersion: "99.0.0.0",
+    });
+    expect(computeChromiumGreaseBrand(159)).toEqual({
+      brand: "Not/A)Brand",
+      version: "8",
+      fullVersion: "8.0.0.0",
+    });
+    expect(alignUserAgentToBuildVersion(zeroProfile.fingerprint.userAgent, "159.0.8154.113")).toContain(
+      "Chrome/159.0.0.0"
+    );
+    const synced159 = buildRuntimeConfigMap(zeroProfile, {
+      activeEngineVersion: "159.0.8154.113",
+      protectedPorts: [49222, 41234, 49222],
+    });
+    expect(synced159["nyx_core.chrome.version"]).toBe("159.0.8154.113");
+    expect(synced159["nyx_core.navigator.useragent.version_useragent"]).toBe("159.0.8154.113");
+    expect(synced159["nyx_core.navigator.useragent.fullversion"]).toBe("159.0.8154.113");
+    expect(synced159["nyx_core.navigator.useragent.useragent"]).toContain("Chrome/159.0.0.0");
+    expect(synced159["nyx_core.port_protect"]).toBe("41234,49222");
   });
 
   test("launcher & orchestrator write config.nyxium before spawn and emit Chromium + engine flags", async () => {
@@ -104,6 +130,7 @@ describe("Nyxium Bot-Check Prevention & Runtime Fingerprint Bridge", () => {
     expect(spec.args).toContain("--chrome-disable-ai-mode");
     expect(spec.args).toContain("--chrome-disable-machine-id");
     expect(spec.args).toContain("--chrome-max-time-cookie");
+    expect(spec.args).toContain("--chrome-port-protect=41234");
 
     const store = new ProfileStore(path.join(tmpDir, "store.sqlite"));
     cleanups.push(() => store.close());

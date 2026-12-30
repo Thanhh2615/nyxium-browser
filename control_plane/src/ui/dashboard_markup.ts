@@ -1,3 +1,13 @@
+import {
+  PARITY_DRAWER_EXTRA_FIELDS_HTML,
+  PARITY_IO_MODAL_HTML,
+  PARITY_PROXY_EXTRA_HTML,
+  PARITY_ROSTER_FOOTER_HTML,
+  PARITY_SIDEBAR_FOLDERS_HTML,
+  PARITY_SIDEBAR_NAV_HTML,
+  PARITY_VIEWS_HTML,
+} from "./dashboard_parity_markup";
+
 /** Static DOM skeleton for the Nyxium Control Center UI. */
 export const DASHBOARD_BODY_HTML = `  <div class="app">
     <aside id="sidebar" class="sidebar">
@@ -6,50 +16,78 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
           <img class="brand-mark" src="/assets/logo.png" alt="Nyxium" />
           <span class="navlabel">Nyxium</span>
         </div>
-        <span class="appversion">154.0</span>
+        <span id="app-version-label" class="appversion">v1.1.3</span>
         <button id="btn-rail-toggle" class="rail-toggle" type="button" title="Thu gọn thanh bên" aria-label="Thu gọn thanh bên"></button>
       </div>
 
       <div class="newrow">
         <button id="btn-new" class="btn primary newbtn" type="button" title="Tạo hồ sơ mới">
           <span id="ico-new-plus"></span>
-          <span class="navlabel">Tạo hồ sơ</span>
+          <span class="navlabel" data-i18n="btn.newProfile">Tạo hồ sơ</span>
         </button>
         <button id="btn-refresh" class="iconbtn" type="button" title="Làm mới danh sách" aria-label="Làm mới"></button>
       </div>
 
       <nav class="sidenav" id="sidenav" aria-label="Điều hướng chính">
         <div id="nav-indicator" class="nav-indicator" aria-hidden="true"></div>
+
+        <div class="nav-section-label">Hồ sơ</div>
         <button type="button" class="navitem active" data-nav="all" title="Tất cả hồ sơ">
           <span class="nav-ico" data-ico="layers"></span>
-          <span class="navlabel">Tất cả hồ sơ</span>
+          <span class="navlabel" data-i18n="nav.all">Tất cả hồ sơ</span>
           <span class="cnt" id="cnt-all">0</span>
         </button>
         <button type="button" class="navitem" data-nav="running" title="Đang chạy">
           <span class="nav-ico" data-ico="activity"></span>
-          <span class="navlabel">Đang chạy</span>
+          <span class="navlabel" data-i18n="nav.running">Đang chạy</span>
           <span class="cnt" id="cnt-running">0</span>
         </button>
         <button type="button" class="navitem" data-nav="isp" title="Đang bật vượt chặn ISP">
           <span class="nav-ico" data-ico="globe"></span>
-          <span class="navlabel">Vượt chặn ISP</span>
+          <span class="navlabel" data-i18n="nav.isp">Vượt chặn ISP</span>
           <span class="cnt" id="cnt-isp">0</span>
         </button>
         <button type="button" class="navitem" data-nav="shield" title="Đang bật Nyxium Shield">
           <span class="nav-ico" data-ico="shield"></span>
-          <span class="navlabel">Nyxium Shield</span>
+          <span class="navlabel" data-i18n="nav.shield">Nyxium Shield</span>
           <span class="cnt" id="cnt-shield">0</span>
         </button>
-        <button type="button" class="navitem" data-nav="proxies" title="Kiểm tra Proxy">
-          <span class="nav-ico" data-ico="network"></span>
-          <span class="navlabel">Kiểm tra Proxy</span>
-          <span class="cnt" id="cnt-proxies">0</span>
+
+        <button type="button" class="navitem" data-nav="trash" title="Thùng rác">
+          <span class="nav-ico" data-ico="trash"></span>
+          <span class="navlabel" data-i18n="nav.trash">Thùng rác</span>
         </button>
-        <button type="button" class="navitem" data-nav="engine" title="Trình duyệt &amp; Mobile">
-          <span class="nav-ico" data-ico="smartphone"></span>
-          <span class="navlabel">Trình duyệt &amp; Mobile</span>
+
+        <div class="nav-section-label">Vận hành</div>
+        <button type="button" class="navitem" data-nav="proxies" title="Kho &amp; Kiểm tra Proxy">
+          <span class="nav-ico" data-ico="network"></span>
+          <span class="navlabel" data-i18n="nav.proxies">Kho &amp; Proxy</span>
+          <span class="cnt" id="cnt-proxies">0</span>
+        </button>${PARITY_SIDEBAR_NAV_HTML}
+        <div class="nav-section-label">Hệ thống</div>
+        <button type="button" class="navitem" data-nav="engine" title="Quản lý trình duyệt Nyxium">
+          <span class="nav-ico" data-ico="cpu"></span>
+          <span class="navlabel" data-i18n="nav.engine">Trình duyệt</span>
           <span class="cnt" id="cnt-engine">...</span>
         </button>
+        <button type="button" class="navitem" data-nav="services" title="Dịch vụ &amp; Kho Runtime">
+          <span class="nav-ico" data-ico="globe"></span>
+          <span class="navlabel" data-i18n="nav.services">Dịch vụ &amp; Runtime</span>
+        </button>
+        <button type="button" class="navitem" data-nav="mobile" title="Liên kết iPhone &amp; QR LAN">
+          <span class="nav-ico" data-ico="smartphone"></span>
+          <span class="navlabel" data-i18n="nav.mobile">Mobile &amp; QR LAN</span>
+          <span class="cnt" id="cnt-mobile">iOS</span>
+        </button>
+        <button type="button" class="navitem" data-nav="updates" title="Cập nhật Nyxium Desktop &amp; Browser">
+          <span class="nav-ico" data-ico="arrowUpCircle"></span>
+          <span class="navlabel" data-i18n="nav.updates">Cập nhật</span>
+          <span class="cnt" id="cnt-updates">-</span>
+        </button>
+        <button type="button" class="navitem" data-nav="settings" title="Cài đặt hệ thống">
+          <span class="nav-ico" data-ico="sliders"></span>
+          <span class="navlabel" data-i18n="nav.settings">Cài đặt</span>
+        </button>${PARITY_SIDEBAR_FOLDERS_HTML}
 
         <div class="sidegroup">
           <div class="sidehead">Nhóm hồ sơ</div>
@@ -84,24 +122,9 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
           <span id="page-sub" class="pagesub">0 hồ sơ</span>
         </div>
         <div class="pagehead-right">
-          <div id="roster-head-controls" class="headactions">
-            <div id="search-wrap" class="searchfield">
-              <span id="ico-search" class="search-ico"></span>
-              <input id="search-box" class="input" type="text" placeholder="Tìm hồ sơ..." aria-label="Tìm hồ sơ" />
-              <span class="kbd">/</span>
-              <button id="btn-search-clear" class="clear-btn" type="button" aria-label="Xóa tìm kiếm"></button>
-            </div>
-            <select id="filter-os" class="select" aria-label="Lọc theo hệ điều hành">
-              <option value="">Tất cả hệ điều hành</option>
-              <option value="windows">Windows</option>
-              <option value="macos">macOS</option>
-              <option value="linux">Linux</option>
-            </select>
-            <button id="btn-new-from-template" class="btn sm" type="button" title="Tạo từ mẫu">Tạo từ mẫu</button>
-            <button id="btn-import-pack" class="btn sm" type="button" title="Nhập tệp .nyxpack">Nhập .nyxpack</button>
-            <button id="btn-sync-toggle" class="btn sm" type="button" title="Đồng bộ cửa sổ">Đồng bộ</button>
+          <div id="pagehead-quick-actions" class="headactions">
             <button id="btn-cmd-palette" class="btn sm" type="button" title="Bảng lệnh nhanh">Ctrl+K</button>
-            <button id="btn-autopoll" class="iconbtn on" type="button" title="Tự động cập nhật mỗi 4 giây" aria-label="Tự động cập nhật"></button>
+            <button id="btn-autopoll" class="iconbtn sm on" type="button" title="Tự động cập nhật mỗi 4 giây" aria-label="Tự động cập nhật"></button>
           </div>
           <div id="win-controls" class="win-controls" aria-label="Điều khiển cửa sổ">
             <button id="btn-win-min" class="win-btn" type="button" title="Thu nhỏ" aria-label="Thu nhỏ cửa sổ"></button>
@@ -118,8 +141,15 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
         <span class="vsep"></span>
         <button id="btn-bulk-shield" class="btn sm" type="button">Bật Shield</button>
         <button id="btn-bulk-doh" class="btn sm" type="button">Bật DoH 1.1.1.1</button>
+        <button id="btn-bulk-group" class="btn sm" type="button" aria-controls="bulk-group-form" aria-expanded="false">Chuyển nhóm</button>
         <button id="btn-bulk-clear" class="btn sm" type="button">Bỏ chọn</button>
       </div>
+      <form id="bulk-group-form" class="profile-bulk-group" hidden>
+        <label for="bulk-group-name" id="bulk-group-label">Nhóm đích</label>
+        <input id="bulk-group-name" class="input" maxlength="64" placeholder="Để trống để bỏ nhóm" />
+        <button id="bulk-group-submit" class="btn sm primary" type="submit">Áp dụng</button>
+        <button id="bulk-group-cancel" class="btn sm" type="button">Hủy</button>
+      </form>
 
       <div id="sync-bar" class="syncbar">
         <span style="font-weight:600; color:var(--ink);">Đồng bộ cửa sổ</span>
@@ -130,13 +160,37 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
         <input id="sync-jitter-max" class="input mono" style="width:62px; height:26px;" type="number" min="0" max="2000" value="65" />
         <button id="btn-sync-start" class="btn sm primary" type="button">Bắt đầu đồng bộ</button>
         <button id="btn-sync-stop" class="btn sm danger" type="button">Dừng đồng bộ</button>
-        <input id="sync-nav-url" class="input mono" style="width:190px; height:26px;" type="text" placeholder="https://example.com" />
+        <input id="sync-nav-url" class="input mono input-grow" style="height:26px; max-width:240px;" type="text" placeholder="https://example.com" />
         <button id="btn-sync-nav" class="btn sm" type="button">Đẩy URL</button>
         <span id="sync-status-badge" class="chip-quiet">Đang tắt</span>
       </div>
 
       <div class="view-stage">
         <section id="view-roster" class="workspace view-layer is-active">
+          <div id="roster-toolbar" class="roster-toolbar">
+            <div class="roster-toolbar-left">
+              <div id="search-wrap" class="searchfield">
+                <span id="ico-search" class="search-ico"></span>
+                <input id="search-box" class="input" type="text" placeholder="Tìm hồ sơ hoặc thẻ..." aria-label="Tìm hồ sơ hoặc thẻ" />
+                <span class="kbd">/</span>
+                <button id="btn-search-clear" class="clear-btn" type="button" aria-label="Xóa tìm kiếm"></button>
+              </div>
+              <select id="filter-os" class="select" aria-label="Lọc theo hệ điều hành">
+                <option value="">Tất cả hệ điều hành</option>
+                <option value="windows">Windows</option>
+                <option value="macos">macOS</option>
+                <option value="linux">Linux</option>
+              </select>
+            </div>
+            <div class="roster-toolbar-right">
+              <button id="btn-cols-toggle" class="btn sm" type="button" data-popover-trigger="1" data-i18n="btn.columns">Cột hiển thị</button>
+              <button id="btn-io-modal" class="btn sm" type="button" data-i18n="btn.importExport">Nhập / Xuất</button>
+              <button id="btn-new-from-template" class="btn sm" type="button" title="Tạo từ mẫu">Tạo từ mẫu</button>
+              <button id="btn-import-pack" class="btn sm" type="button" title="Nhập tệp .nyxpack">Nhập .nyxpack</button>
+              <button id="btn-sync-toggle" class="btn sm" type="button" title="Đồng bộ cửa sổ">Đồng bộ</button>
+            </div>
+          </div>
+
           <div id="table-wrap" class="tablewrap">
             <table class="roster-table">
               <thead>
@@ -154,129 +208,323 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
               <tbody id="roster-body"></tbody>
             </table>
             <div id="roster-empty" class="empty-layer" aria-live="polite"></div>
+          </div>${PARITY_ROSTER_FOOTER_HTML}
+        </section>
+
+        <section id="view-trash" class="workbench view-layer" aria-label="Thùng rác">
+          <div class="wb-container">
+            <div class="wb-section wb-table-card">
+              <div class="wb-card-head">
+                <div>
+                  <h2>Hồ sơ trong Thùng rác</h2>
+                  <p style="margin:2px 0 0; font-size:12px; color:var(--muted);">Hồ sơ vẫn giữ nguyên dữ liệu cục bộ và trở về nhóm cũ khi khôi phục.</p>
+                </div>
+                <span id="trash-status" class="chip-quiet mono" role="status" aria-live="polite" tabindex="-1">Thùng rác trống</span>
+              </div>
+              <div class="profile-trash-table" style="margin-bottom:0;">
+                <table class="roster-table">
+                  <thead><tr><th scope="col">Tên hồ sơ</th><th scope="col" style="width:160px;">Nhóm</th><th scope="col" style="width:200px;">Thời điểm chuyển</th><th scope="col" style="width:220px; text-align:right; padding-right:16px;">Thao tác</th></tr></thead>
+                  <tbody id="trash-rows"></tbody>
+                </table>
+              </div>
+              <div class="roster-pager">
+                <span style="font-size:12px; color:var(--muted);">Xóa vĩnh viễn sẽ dọn sạch thư mục dữ liệu trên ổ đĩa.</span>
+                <div class="inline-row">
+                  <button id="trash-prev" type="button" class="btn sm" disabled>Trang trước</button>
+                  <button id="trash-next" type="button" class="btn sm" disabled>Trang sau</button>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
         <section id="view-proxies" class="workbench view-layer">
-          <div class="wb-section">
-            <h2>Kiểm tra &amp; Tách chuỗi Proxy (SSRF Guard + TCP Probe)</h2>
-            <div class="field">
-              <label for="wb-proxy-raw">Chuỗi Proxy (hỗ trợ protocol://user:pass@host:port hoặc host:port:user:pass)</label>
-              <div class="inline-row">
-                <input id="wb-proxy-raw" class="input" style="flex:1; min-width:240px;" type="text" placeholder="socks5://user:pass@203.0.113.10:1080" />
-                <button id="btn-wb-parse-check" class="btn primary" type="button">Tách &amp; Kiểm tra</button>
+          <div class="wb-container">
+            <div class="wb-toolbar-row">
+              <div id="proxy-subtabs" class="wb-subtabs" role="tablist" aria-label="Phân mục Proxy">
+                <button type="button" class="wb-subtab active" role="tab" aria-selected="true" data-subtab="proxy-tab-tools">Kiểm tra &amp; Nhập</button>
+                <button type="button" class="wb-subtab" role="tab" aria-selected="false" data-subtab="proxy-tab-pool">Kho Proxy</button>
+                <button type="button" class="wb-subtab" role="tab" aria-selected="false" data-subtab="proxy-tab-assigned">Proxy theo hồ sơ</button>
+              </div>
+              <button id="btn-pool-check-batch" class="btn sm" type="button">Kiểm tra GeoIP hàng loạt</button>
+            </div>
+
+            <div id="wb-dup-warnings" class="banner-result warn" style="margin-top:0;"></div>
+
+            <div id="proxy-tab-tools" class="wb-subpane active">
+              <div class="wb-grid-2">
+                <div class="wb-section">
+                  <h2>Kiểm tra &amp; Thay Proxy hàng loạt</h2>
+                  <div class="wb-section-stack">
+                    <div class="field">
+                      <label for="wb-proxy-raw">Kiểm tra nhanh 1 chuỗi Proxy (SSRF Guard + TCP Probe)</label>
+                      <div class="inline-row">
+                        <input id="wb-proxy-raw" class="input mono input-grow" type="text" placeholder="socks5://user:pass@203.0.113.10:1080" />
+                        <button id="btn-wb-parse-check" class="btn" type="button">Kiểm tra</button>
+                      </div>
+                    </div>
+                    <div id="wb-check-result" class="banner-result" style="margin-top:0;"></div>
+                    <div class="wb-card-divider" style="margin:2px 0;"></div>
+                    <div class="field" style="flex:1; display:flex; flex-direction:column;">
+                      <label for="pt-replace-input">Thay Proxy hàng loạt cho hồ sơ (CSV / JSON — hỗ trợ Dry-Run)</label>
+                      <textarea id="pt-replace-input" class="textarea mono" style="flex:1; min-height:76px;" rows="3" placeholder="profile_id,proxy_type,proxy_host,proxy_port,proxy_user,proxy_password"></textarea>
+                    </div>
+                    <div id="pt-replace-out" class="banner-result mono" style="margin-top:0;"></div>
+                  </div>
+                  <div class="inline-row card-foot-push">
+                    <button id="btn-pt-dryrun" class="btn" type="button">Xem trước (Dry-Run)</button>
+                    <button id="btn-pt-apply" class="btn primary" type="button">Áp dụng thay Proxy</button>
+                  </div>
+                </div>
+
+                <div class="wb-section">
+                  <h2>Nhập hàng loạt vào Kho Proxy</h2>
+                  <div class="wb-section-stack">
+                    <div class="field" style="flex:1; display:flex; flex-direction:column;">
+                      <label for="wb-proxy-bulk">Dán danh sách Proxy (mỗi dòng 1 chuỗi protocol://user:pass@host:port)</label>
+                      <textarea id="wb-proxy-bulk" class="textarea mono" style="flex:1; min-height:164px;" rows="7" placeholder="socks5://user:pass@93.184.216.10:1080&#10;93.184.216.11:8080:user:pass"></textarea>
+                    </div>
+                    <div id="wb-pool-result" class="banner-result mono" style="margin-top:0;"></div>
+                  </div>
+                  <div class="inline-row card-foot-push">
+                    <button id="btn-bulk-proxy" class="btn primary" type="button">Nhập vào Kho Proxy</button>
+                  </div>
+                </div>
+              </div>${PARITY_PROXY_EXTRA_HTML}
+            </div>
+
+            <div id="proxy-tab-pool" class="wb-subpane">
+              <div class="wb-section wb-table-card">
+                <div class="wb-card-head">
+                  <h2>Danh sách Proxy trong kho</h2>
+                </div>
+                <div class="wb-table-scroll">
+                  <table class="roster-table">
+                    <thead>
+                      <tr>
+                        <th style="width:90px;">Giao thức</th>
+                        <th>Địa chỉ (ẩn mật khẩu)</th>
+                        <th style="width:190px;">Quốc gia / IP</th>
+                        <th style="width:160px; text-align:right; padding-right:16px;">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody id="wb-pool-body"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
-            <div id="wb-check-result" class="banner-result"></div>
-          </div>
 
-          <div class="wb-section">
-            <h2>Kho Proxy tập trung (Nhập hàng loạt &amp; Kiểm tra GeoIP)</h2>
-            <div class="field">
-              <label for="wb-proxy-bulk">Dán danh sách Proxy (mỗi dòng 1 proxy)</label>
-              <textarea id="wb-proxy-bulk" class="textarea" rows="3" placeholder="socks5://user:pass@93.184.216.10:1080&#10;93.184.216.11:8080:user:pass"></textarea>
-            </div>
-            <div class="inline-row">
-              <button id="btn-bulk-proxy" class="btn primary" type="button">Nhập vào Kho Proxy</button>
-              <button id="btn-pool-check-batch" class="btn" type="button">Kiểm tra GeoIP hàng loạt</button>
-            </div>
-            <div id="wb-pool-result" class="banner-result mono"></div>
-            <div id="wb-dup-warnings" class="banner-result" style="border-color:var(--warn-line); background:var(--warn-soft); color:var(--warn-ink);"></div>
-          </div>
-
-          <div class="wb-section" style="padding:0; overflow:hidden;">
-            <div style="padding:14px 18px; border-bottom:1px solid var(--line);">
-              <h2 style="margin:0;">Danh sách Proxy trong kho</h2>
-            </div>
-            <div class="tablewrap" style="max-height:280px;">
-              <table class="roster-table" style="min-width:640px;">
-                <thead>
-                  <tr>
-                    <th style="width:90px;">Giao thức</th>
-                    <th>Địa chỉ (ẩn mật khẩu)</th>
-                    <th style="width:170px;">Quốc gia / IP</th>
-                    <th style="width:160px; text-align:right; padding-right:16px;">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody id="wb-pool-body"></tbody>
-              </table>
+            <div id="proxy-tab-assigned" class="wb-subpane">
+              <div class="wb-section wb-table-card">
+                <div class="wb-card-head">
+                  <h2>Proxy đang gắn theo hồ sơ &amp; Khớp múi giờ</h2>
+                </div>
+                <div class="wb-table-scroll">
+                  <table class="roster-table">
+                    <thead>
+                      <tr>
+                        <th style="width:240px;">Hồ sơ</th>
+                        <th style="width:90px;">Giao thức</th>
+                        <th>Địa chỉ (ẩn mật khẩu)</th>
+                        <th style="width:220px; text-align:right; padding-right:16px;">Kiểm tra &amp; Khớp GeoIP</th>
+                      </tr>
+                    </thead>
+                    <tbody id="wb-proxy-body"></tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
+        </section>${PARITY_VIEWS_HTML}
 
-          <div class="wb-section" style="padding:0; overflow:hidden;">
-            <div style="padding:14px 18px; border-bottom:1px solid var(--line);">
-              <h2 style="margin:0;">Proxy đang gắn theo hồ sơ &amp; Khớp múi giờ</h2>
+        <section id="view-engine" class="workbench view-layer">
+          <div class="wb-container">
+            <div class="wb-toolbar-row">
+              <div id="engine-subtabs" class="wb-subtabs" role="tablist" aria-label="Phân mục Trình duyệt">
+                <button type="button" class="wb-subtab active" role="tab" aria-selected="true" data-subtab="engine-tab-installed">Trình duyệt trên máy</button>
+                <button type="button" class="wb-subtab" role="tab" aria-selected="false" data-subtab="engine-tab-download">Tải &amp; Nguồn URL</button>
+              </div>
+              <div class="inline-row">
+                <button id="btn-engine-check" class="btn sm" type="button">Kiểm tra lại</button>
+                <button id="btn-engine-open-releases" class="btn sm" type="button">Mở trang Releases</button>
+              </div>
             </div>
-            <div class="tablewrap" style="max-height:420px;">
-              <table class="roster-table" style="min-width:680px;">
-                <thead>
-                  <tr>
-                    <th style="width:250px;">Hồ sơ</th>
-                    <th style="width:90px;">Giao thức</th>
-                    <th>Địa chỉ (ẩn mật khẩu)</th>
-                    <th style="width:220px; text-align:right; padding-right:16px;">Kiểm tra &amp; Khớp GeoIP</th>
-                  </tr>
-                </thead>
-                <tbody id="wb-proxy-body"></tbody>
-              </table>
+
+            <div id="engine-tab-installed" class="wb-subpane active">
+              <div class="wb-section">
+                <div class="engine-head">
+                  <h2>Trình duyệt đang phát hiện trên máy</h2>
+                  <div id="engine-preferred-row" class="inline-row" style="display:none;">
+                    <span id="engine-preferred-label" class="engine-meta" style="margin-top:0;"></span>
+                    <button id="btn-engine-clear" class="btn sm" type="button">Bỏ chọn engine đã lưu</button>
+                  </div>
+                </div>
+                <div id="engine-status-banner" class="banner-result">Đang kiểm tra trình duyệt trên máy...</div>
+                <div id="engine-meta" class="engine-meta"></div>
+                <div id="engine-candidates" class="engine-candidates"></div>
+              </div>
+            </div>
+
+            <div id="engine-tab-download" class="wb-subpane">
+              <div class="wb-grid-2">
+                <div class="wb-section">
+                  <h2>Chọn phiên bản build Nyxium Browser để tải</h2>
+                  <div id="engine-release-info" class="engine-meta">Đang kiểm tra danh sách bản build...</div>
+                  <div class="field" style="margin-top:12px; margin-bottom:10px;">
+                    <label for="engine-release-select">Phiên bản build trên GitHub Releases</label>
+                    <div class="inline-row">
+                      <select id="engine-release-select" class="select input-grow" aria-label="Chọn phiên bản build Nyxium Browser"></select>
+                      <button id="btn-engine-download-selected" class="btn primary" type="button" disabled>Tải bản đã chọn</button>
+                    </div>
+                  </div>
+                  <div class="inline-row">
+                    <button id="btn-engine-download-latest" class="btn" type="button">Tải bản mới nhất</button>
+                  </div>
+                </div>
+
+                <div class="wb-section">
+                  <h2>Tải thủ công từ URL gói .zip (HTTPS)</h2>
+                  <div class="field">
+                    <label for="engine-custom-url">URL trực tiếp tới gói .zip của engine</label>
+                    <div class="inline-row">
+                      <input id="engine-custom-url" class="input mono input-grow" type="text" placeholder="https://github.com/.../NyxiumEngine-win-x64.zip" />
+                      <button id="btn-engine-download-url" class="btn" type="button">Tải từ URL</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="engine-download-progress" class="wb-section engine-progress-wrap" style="display:none; margin-top:0;">
+                <div class="progress-track"><div id="engine-progress-bar" class="progress-bar"></div></div>
+                <div id="engine-download-status" class="banner-result mono"></div>
+              </div>
+
+              <div class="wb-section">
+                <div class="engine-head">
+                  <h2>Tất cả các bản build có sẵn trên GitHub Releases</h2>
+                  <span id="engine-release-count" class="engine-meta" style="margin-top:0;"></span>
+                </div>
+                <div id="engine-release-list" class="engine-release-list"></div>
+              </div>
             </div>
           </div>
         </section>
 
-        <section id="view-engine" class="workbench view-layer">
-          <div class="wb-section">
-            <div class="engine-head">
-              <h2>Trình duyệt trên máy</h2>
-              <button id="btn-engine-check" class="btn sm" type="button">Kiểm tra lại</button>
-            </div>
-            <div id="engine-status-banner" class="banner-result">Đang kiểm tra trình duyệt trên máy...</div>
-            <div id="engine-meta" class="engine-meta"></div>
-            <div id="engine-candidates" class="engine-candidates"></div>
-            <div id="engine-preferred-row" class="inline-row" style="margin-top:10px; display:none;">
-              <span id="engine-preferred-label" class="engine-meta"></span>
-              <button id="btn-engine-clear" class="btn sm" type="button">Bỏ chọn engine đã lưu</button>
-            </div>
-          </div>
+        <section id="view-mobile" class="workbench view-layer">
+          <div class="wb-container">
+            <div class="wb-grid-2">
+              <div class="wb-section">
+                <div class="engine-head">
+                  <h2>Chuyển hồ sơ sang iPhone qua QR LAN</h2>
+                  <button id="btn-mobile-copy-lan" class="btn sm" type="button">Sao chép IP LAN</button>
+                </div>
+                <div class="field">
+                  <label for="mobile-profile-select">Chọn hồ sơ để tạo mã QR dùng một lần (mã hóa AES-256-GCM)</label>
+                  <div class="inline-row">
+                    <select id="mobile-profile-select" class="select input-grow" aria-label="Chọn hồ sơ để chia sẻ qua LAN"></select>
+                    <button id="btn-mobile-share-lan" class="btn primary" type="button">Tạo mã QR LAN</button>
+                  </div>
+                </div>
+                <div id="mobile-lan-info" class="engine-meta mono"></div>
+                <div id="mobile-transfer-info" class="engine-meta"></div>
+              </div>
 
-          <div class="wb-section">
-            <div class="engine-head">
-              <h2>Tải trình duyệt Nyxium bản mới nhất đã build</h2>
-              <button id="btn-engine-open-releases" class="btn sm" type="button">Mở trang Releases</button>
-            </div>
-            <div id="engine-release-info" class="engine-meta">Đang kiểm tra bản phát hành...</div>
-            <div class="inline-row" style="margin-top:10px;">
-              <button id="btn-engine-download-latest" class="btn primary" type="button">Tải bản mới nhất</button>
-            </div>
-            <div class="field" style="margin-top:12px;">
-              <label for="engine-custom-url">Hoặc dán URL trực tiếp tới gói .zip của engine (https)</label>
-              <div class="inline-row">
-                <input id="engine-custom-url" class="input mono" style="flex:1; min-width:240px;" type="text" placeholder="https://github.com/.../NyxiumEngine-win-x64.zip" />
-                <button id="btn-engine-download-url" class="btn" type="button">Tải từ URL</button>
+              <div class="wb-section">
+                <div class="engine-head">
+                  <h2>Nyxium Mobile (iPhone / iPad)</h2>
+                  <button id="btn-mobile-refresh" class="btn sm" type="button">Làm mới</button>
+                </div>
+                <div id="mobile-status-meta" class="engine-meta">Đang tải thông tin bản mobile...</div>
+                <div id="mobile-links" class="engine-link-grid"></div>
               </div>
             </div>
-            <div id="engine-download-progress" class="engine-progress-wrap" style="display:none;">
-              <div class="progress-track"><div id="engine-progress-bar" class="progress-bar"></div></div>
-              <div id="engine-download-status" class="banner-result mono"></div>
-            </div>
           </div>
+        </section>
 
-          <div class="wb-section">
-            <div class="engine-head">
-              <h2>Nyxium Mobile (iPhone / iPad)</h2>
-              <button id="btn-mobile-refresh" class="btn sm" type="button">Làm mới</button>
-            </div>
-            <div id="mobile-status-meta" class="engine-meta">Đang tải thông tin bản mobile...</div>
-            <div id="mobile-links" class="engine-link-grid"></div>
-            <div class="field" style="margin-top:14px;">
-              <label for="mobile-profile-select">Chuyển hồ sơ sang iPhone qua LAN (QR dùng một lần, mã hóa AES-256-GCM)</label>
-              <div class="inline-row">
-                <select id="mobile-profile-select" class="select" aria-label="Chọn hồ sơ để chia sẻ qua LAN"></select>
-                <button id="btn-mobile-share-lan" class="btn primary" type="button">Tạo mã QR LAN</button>
-                <button id="btn-mobile-copy-lan" class="btn" type="button">Sao chép địa chỉ LAN</button>
+        <section id="view-updates" class="workbench view-layer">
+          <div class="wb-container">
+            <div class="wb-section">
+              <div class="engine-head">
+                <h2>Trung tâm Cập nhật Nyxium (Desktop &amp; Browser)</h2>
+                <div class="inline-row">
+                  <button id="btn-updates-check" class="btn sm primary" type="button">Kiểm tra cập nhật</button>
+                  <button id="btn-updates-open-releases" class="btn sm" type="button">Mở GitHub Releases</button>
+                </div>
               </div>
-              <div id="mobile-lan-info" class="engine-meta mono"></div>
+              <div id="updates-summary-banner" class="banner-result show">Đang kiểm tra trạng thái phiên bản từ GitHub Releases...</div>
             </div>
-            <div id="mobile-transfer-info" class="engine-meta"></div>
+
+            <div class="wb-grid-2">
+              <div class="wb-section update-card">
+                <div class="engine-head" style="margin-bottom:0;">
+                  <h2>Nyxium Desktop (Control Center)</h2>
+                  <span id="upd-desktop-badge" class="engine-badge">Đang kiểm tra</span>
+                </div>
+                <div class="update-ver-row">
+                  <div class="update-ver-box">
+                    <small>Phiên bản hiện tại</small>
+                    <strong id="upd-desktop-cur">-</strong>
+                  </div>
+                  <div class="update-ver-box">
+                    <small>Bản phát hành mới nhất</small>
+                    <strong id="upd-desktop-latest">-</strong>
+                  </div>
+                </div>
+                <div id="upd-desktop-status" class="banner-result"></div>
+                <div id="upd-desktop-meta" class="engine-meta" style="margin-top:0;"></div>
+                <div class="inline-row">
+                  <button id="btn-upd-desktop-download" class="btn primary" type="button" disabled>Tải cập nhật Desktop</button>
+                  <button id="btn-upd-desktop-apply" class="btn" type="button" style="display:none;">Áp dụng &amp; Khởi động lại</button>
+                </div>
+                <div id="upd-desktop-progress" class="engine-progress-wrap" style="display:none; margin-top:0;">
+                  <div class="progress-track"><div id="upd-desktop-bar" class="progress-bar"></div></div>
+                  <div id="upd-desktop-msg" class="banner-result mono"></div>
+                </div>
+                <div id="upd-desktop-git-box" class="update-git-box" style="display:none;">
+                  <div id="upd-desktop-git-meta"></div>
+                  <div class="inline-row">
+                    <button id="btn-upd-desktop-git-pull" class="btn sm" type="button">Đồng bộ mã nguồn (git pull --ff-only)</button>
+                    <button id="btn-upd-desktop-git-copy" class="btn sm" type="button">Sao chép lệnh</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="wb-section update-card">
+                <div class="engine-head" style="margin-bottom:0;">
+                  <h2>Nyxium Browser (Chromium Engine)</h2>
+                  <span id="upd-browser-badge" class="engine-badge">Đang kiểm tra</span>
+                </div>
+                <div class="update-ver-row">
+                  <div class="update-ver-box">
+                    <small>Đang sử dụng</small>
+                    <strong id="upd-browser-cur">-</strong>
+                  </div>
+                  <div class="update-ver-box">
+                    <small>Bản phát hành mới nhất</small>
+                    <strong id="upd-browser-latest">-</strong>
+                  </div>
+                </div>
+                <div id="upd-browser-status" class="banner-result"></div>
+                <div id="upd-browser-meta" class="engine-meta" style="margin-top:0;"></div>
+                <div class="inline-row">
+                  <button id="btn-upd-browser-download" class="btn primary" type="button" disabled>Cập nhật trình duyệt</button>
+                  <button id="btn-upd-browser-builds" class="btn" type="button">Chọn bản build khác</button>
+                  <button id="btn-upd-browser-manage" class="btn" type="button">Quản lý bản đã cài</button>
+                </div>
+                <div id="upd-browser-progress" class="engine-progress-wrap" style="display:none; margin-top:0;">
+                  <div class="progress-track"><div id="upd-browser-bar" class="progress-bar"></div></div>
+                  <div id="upd-browser-msg" class="banner-result mono"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="wb-section">
+              <div class="engine-head">
+                <h2>Ghi chú phát hành mới nhất</h2>
+                <span id="upd-release-notes-meta" class="engine-meta" style="margin-top:0;"></span>
+              </div>
+              <div id="upd-release-notes" class="md-notes">Chưa có ghi chú phát hành.</div>
+            </div>
           </div>
         </section>
       </div>
@@ -285,12 +533,13 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
         <div class="status-group">
           <span class="stat-item"><span class="dot-live"></span>Đang chạy <b id="st-running">0</b></span>
           <span class="stat-item">Tổng hồ sơ <b id="st-total">0</b></span>
-          <span class="stat-item">Shield đã chặn <b id="st-blocked">0</b></span>
-          <span class="stat-item">DoH <b id="st-doh">0</b> · SNI-Split <b id="st-sni">0</b></span>
+          <span class="stat-item stat-secondary">Shield đã chặn <b id="st-blocked">0</b></span>
+          <span class="stat-item stat-secondary">DoH <b id="st-doh">0</b> · SNI-Split <b id="st-sni">0</b></span>
         </div>
         <div class="status-right">
-          <span class="mono" style="color:var(--faint);">Engine 154.0.8037.57-nyx.1</span>
-          <span class="kbd">/</span>
+          <span id="st-desktop-ver" class="mono" style="color:var(--muted);">Desktop v1.1.3</span>
+          <span class="mono stat-secondary" style="color:var(--faint);">·</span>
+          <span id="st-engine-ver" class="mono stat-secondary" style="color:var(--muted);">Engine ...</span>
         </div>
       </footer>
     </main>
@@ -328,63 +577,101 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
             </div>
           </div>
 
-          <div class="form-grid">
-            <div class="field full">
-              <label for="f-name">Tên hồ sơ</label>
-              <input id="f-name" class="input" type="text" placeholder="Workstation US 01" />
-            </div>
-            <div class="field full">
-              <label for="f-id">Profile ID (chỉ A-Z, 0-9, _ , -)</label>
-              <div class="inline-row">
-                <input id="f-id" class="input mono" style="flex:1;" type="text" placeholder="Tự động sinh an toàn NTFS/URL" />
-                <button id="btn-gen-id" class="btn sm" type="button">Tạo lại ID</button>
+          <div class="group-box">
+            <div class="group-title">Thông tin cơ bản</div>
+            <div class="form-grid">
+              <div class="field full">
+                <label for="f-name">Tên hồ sơ</label>
+                <input id="f-name" class="input" type="text" placeholder="Workstation US 01" />
+              </div>
+              <div class="field full">
+                <label for="f-id">Profile ID (chỉ A-Z, 0-9, _ , -)</label>
+                <div class="inline-row">
+                  <input id="f-id" class="input mono" style="flex:1;" type="text" placeholder="Tự động sinh an toàn NTFS/URL" />
+                  <button id="btn-gen-id" class="btn sm" type="button">Tạo lại ID</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="f-custom-no">Số thứ tự (#)</label>
+                <input id="f-custom-no" class="input mono" type="text" placeholder="1" />
+              </div>
+              <div class="field">
+                <label for="f-group">Nhóm (Group)</label>
+                <input id="f-group" class="input" type="text" placeholder="Default" />
+              </div>
+              <div class="field">
+                <label for="f-folder">Thư mục (Folder)</label>
+                <select id="f-folder" class="select">
+                  <option value="">Không chọn thư mục</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-platform">Nền tảng (Platform)</label>
+                <input id="f-platform" class="input" type="text" placeholder="facebook / amazon / tiktok" />
+              </div>
+              <div class="field full">
+                <label for="f-profile-tags">Thẻ (mỗi dòng một thẻ)</label>
+                <textarea id="f-profile-tags" class="input" rows="2" maxlength="660" placeholder="Khách hàng"></textarea>
               </div>
             </div>
-            <div class="field">
-              <label for="f-custom-no">Số thứ tự (#)</label>
-              <input id="f-custom-no" class="input mono" type="text" placeholder="1" />
+          </div>
+
+          <div class="group-box">
+            <div class="group-title">Môi trường &amp; Vân tay phần cứng</div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="f-runtime">Nhân trình duyệt (Runtime)</label>
+                <select id="f-runtime" class="select">
+                  <option value="nyxium">Nyxium Chromium 154</option>
+                  <option value="chromium-159">Chromium 159 (Hardened)</option>
+                  <option value="firefox-159">Firefox 159 (Camoufox)</option>
+                  <option value="cloakbrowser">CloakBrowser</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-os">Hệ điều hành</label>
+                <select id="f-os" class="select">
+                  <option value="windows">Windows</option>
+                  <option value="macos">macOS</option>
+                  <option value="linux">Linux</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-country">Quốc gia &amp; Múi giờ</label>
+                <select id="f-country" class="select">
+                  <option value="US">US (en-US / America/New_York)</option>
+                  <option value="VN">VN (vi-VN / Asia/Ho_Chi_Minh)</option>
+                  <option value="GB">GB (en-GB / Europe/London)</option>
+                  <option value="DE">DE (de-DE / Europe/Berlin)</option>
+                  <option value="FR">FR (fr-FR / Europe/Paris)</option>
+                  <option value="SG">SG (en-SG / Asia/Singapore)</option>
+                  <option value="JP">JP (ja-JP / Asia/Tokyo)</option>
+                  <option value="KR">KR (ko-KR / Asia/Seoul)</option>
+                  <option value="AU">AU (en-AU / Australia/Sydney)</option>
+                  <option value="CA">CA (en-CA / America/Toronto)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-noise">Chiến lược Canvas / Audio</label>
+                <select id="f-noise" class="select">
+                  <option value="zero-pixel-noise">Zero Pixel Noise (Chuẩn bit, khuyến nghị)</option>
+                  <option value="noise-pro">Noise Pro (Bất đối xứng)</option>
+                  <option value="noise-brave">Noise Brave (64-bit LFSR)</option>
+                </select>
+              </div>
+              <div class="field full">
+                <label for="f-webrtc">Chính sách WebRTC</label>
+                <select id="f-webrtc" class="select">
+                  <option value="disable_non_proxied_udp">Chặn UDP ngoài Proxy (Khuyến nghị)</option>
+                  <option value="default_public_interface_only">Chỉ dùng IP công cộng mặc định</option>
+                </select>
+              </div>
             </div>
-            <div class="field">
-              <label for="f-group">Nhóm (Group)</label>
-              <input id="f-group" class="input" type="text" placeholder="Default" />
-            </div>
-            <div class="field">
-              <label for="f-os">Hệ điều hành</label>
-              <select id="f-os" class="select">
-                <option value="windows">Windows</option>
-                <option value="macos">macOS</option>
-                <option value="linux">Linux</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="f-country">Quốc gia &amp; Múi giờ</label>
-              <select id="f-country" class="select">
-                <option value="US">US (en-US / America/New_York)</option>
-                <option value="VN">VN (vi-VN / Asia/Ho_Chi_Minh)</option>
-                <option value="GB">GB (en-GB / Europe/London)</option>
-                <option value="DE">DE (de-DE / Europe/Berlin)</option>
-                <option value="FR">FR (fr-FR / Europe/Paris)</option>
-                <option value="SG">SG (en-SG / Asia/Singapore)</option>
-                <option value="JP">JP (ja-JP / Asia/Tokyo)</option>
-                <option value="KR">KR (ko-KR / Asia/Seoul)</option>
-                <option value="AU">AU (en-AU / Australia/Sydney)</option>
-                <option value="CA">CA (en-CA / America/Toronto)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="f-noise">Chiến lược Canvas / Audio</label>
-              <select id="f-noise" class="select">
-                <option value="zero-pixel-noise">Zero Pixel Noise (Chuẩn bit, khuyến nghị)</option>
-                <option value="noise-pro">Noise Pro (Bất đối xứng)</option>
-                <option value="noise-brave">Noise Brave (64-bit LFSR)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="f-webrtc">Chính sách WebRTC</label>
-              <select id="f-webrtc" class="select">
-                <option value="disable_non_proxied_udp">disable_non_proxied_udp</option>
-                <option value="default_public_interface_only">default_public_interface_only</option>
-              </select>
+          </div>
+
+          <div class="group-box" style="margin-bottom:0;">
+            <div class="group-title">Tài khoản &amp; 2FA (tùy chọn)</div>
+            <div class="form-grid">${PARITY_DRAWER_EXTRA_FIELDS_HTML}
             </div>
           </div>
         </div>
@@ -775,7 +1062,7 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
   </div>
 
   <!-- Floating Anchor Popover -->
-  <div id="floating-popover" class="popover" role="menu"></div>
+  <div id="floating-popover" class="popover" role="menu"></div>${PARITY_IO_MODAL_HTML}
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 `;

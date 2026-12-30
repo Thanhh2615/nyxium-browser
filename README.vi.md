@@ -3,7 +3,7 @@
   <h1>Nyxium Antidetect Browser</h1>
   <p><strong>Nhân trình duyệt chống phát hiện 2 tầng (`154.0.8037.57-nyx.1`) &amp; Nền tảng quản lý đa hồ sơ Desktop + iOS</strong></p>
   <p>
-    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.2"><img src="https://img.shields.io/badge/release-v1.1.2-111827?style=flat-square" alt="Release v1.1.2" /></a>
+    <a href="https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.3"><img src="https://img.shields.io/badge/release-v1.1.3-111827?style=flat-square" alt="Release v1.1.3" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ci.yml?branch=main&style=flat-square&label=Core%20CI" alt="Core CI" /></a>
     <a href="https://github.com/Thanhh2615/nyxium-browser/actions/workflows/ios-build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Thanhh2615/nyxium-browser/ios-build.yml?branch=main&style=flat-square&label=iOS%20CI" alt="iOS CI" /></a>
     <img src="https://img.shields.io/badge/C%2B%2B20-MSVC%20%2FW4%20%2FWX-1d4ed8?style=flat-square" alt="C++20 Core" />
@@ -62,7 +62,7 @@
 - **Nhất quán đa tầng phần cứng & phông chữ (`Coherence`):** Seed FNV-1a + `mulberry32` khóa đồng bộ số lõi CPU, GPU Anchor (74 khóa `webgl_param.*` và 36 giới hạn WebGPU), nhóm render phông (`ClearType` / `fontconfig`), Client Hints 3-brand Google Chrome và `deviceMemory <= 8 GB`. Sai lệch chéo OS bị chặn ngay ở cổng kiểm tra.
 - **Loopback Proxy Relay chống SSRF:** Mật khẩu Proxy **không bao giờ** xuất hiện trên dòng lệnh khởi chạy trình duyệt. Mọi kết nối HTTP/HTTPS CONNECT và SOCKS5 RFC 1929 đi qua cổng chuyển tiếp nội bộ `127.0.0.1` đã khóa IP đích và chặn triệt để dải nội bộ IPv4/IPv6 + DNS rebinding.
 - **Công tắc nóng Nyxium Shield & Vượt chặn ISP:** Bật/tắt tức thời chặn quảng cáo (`Standard` / `Strict` / `Custom`), **CNAME Cloaking Guard**, **cắt tham số tracking URL**, **ẩn Cookie Banner**, cùng **RFC 8484 Direct-IP DoH** + **TLS ClientHello SNI Packet Fragmentation** ngay khi phiên trình duyệt đang chạy.
-- **Ứng dụng Desktop & Di động hoàn chỉnh:** Bao gồm `NyxiumManager.exe` độc lập (không thanh tab trình duyệt thừa), **Kho Proxy tập trung + Khớp GeoIP hàng loạt**, **Tách/nhập Cookie JSON & Netscape**, **Làm ấm Cookie**, **Đồng bộ đa cửa sổ**, cổng tự động hóa **MCP JSON-RPC 2.0**, và trình duyệt **Nyxium iOS 17+** truyền hồ sơ qua **QR LAN mã hóa AES-256-GCM (`.nyxpack`)**.
+- **Ứng dụng Desktop & Di động hoàn chỉnh:** Bao gồm `NyxiumManager.exe` độc lập (nền OLED tối giản, không thanh tab trình duyệt thừa), **MCP Server 53 công cụ (`22` Nyxium + `31` Playwright qua `/mcp` & stdio `agent/nyxium-mcp.mjs`)**, **Local API 14 endpoint tương thích AdsPower + OpenAPI 3.1**, **Kho Runtime đa nhân (`Nyxium 154`, `Chromium 159`, `Firefox 159 / Camoufox`, `CloakBrowser`)**, **Thư mục lồng nhau / Extensions / Scripts & Lịch / Phân quyền Team**, **Kho Proxy tập trung + Khớp GeoIP hàng loạt**, **Tách/nhập Cookie JSON & Netscape**, **Làm ấm Cookie**, **Đồng bộ đa cửa sổ**, và trình duyệt **Nyxium iOS 17+** truyền hồ sơ qua **QR LAN mã hóa AES-256-GCM (`.nyxpack`)**.
 
 ```mermaid
 flowchart TB
@@ -110,7 +110,7 @@ npm run ui
 powershell -ExecutionPolicy Bypass -File scripts/build_desktop_manager.ps1 -DesktopOutDir .\dist\nyxium-manager
 ```
 
-Hoặc tải các gói dựng sẵn (`NyxiumManager-win-x64-v1.1.2.zip`, `Nyxium-Core-CPP-Windows-x64-v1.1.2.zip`, `NyxiumEngine-win-x64-v1.1.0.zip`) tại [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.2). *(Lưu ý: Trong tab **Engine & Mobile**, Control Center tự kiểm tra trình duyệt đã có trên máy, cho phép tải gói engine mới nhất từ GitHub Releases hoặc dán URL `.zip`, và liên kết trực tiếp sang bản iOS qua QR LAN.)*
+Hoặc tải các gói dựng sẵn (`NyxiumManager-win-x64-v1.1.3.zip`, `Nyxium-Core-CPP-Windows-x64-v1.1.3.zip`, `Nyxium-ControlPlane-v1.1.3.zip`, `NyxiumEngine-win-x64-v1.1.3.zip`) tại [GitHub Releases](https://github.com/Thanhh2615/nyxium-browser/releases/tag/v1.1.3). *(Lưu ý: Trong tab **Trình duyệt** và **Dịch vụ & Runtime**, Control Center tự kiểm tra trình duyệt đã có trên máy, cho phép tải và xác thực SHA-256 các gói runtime, cập nhật Desktop/Browser thống nhất, và liên kết trực tiếp sang bản iOS qua QR LAN.)*
 
 ---
 

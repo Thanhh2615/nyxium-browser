@@ -72,25 +72,53 @@ Copy-Item -Path $WinFormsDllSrc -Destination $WinFormsDllDst -Force
 Copy-Item -Path $LoaderDllSrc -Destination $LoaderDllDst -Force
 
 $DesktopIconDst = Join-Path $DesktopOutDir "nyxium.ico"
-if (-not (Test-Path $DesktopIconDst)) {
-  Copy-Item -Path $IconPath -Destination $DesktopIconDst -Force
-}
+Copy-Item -Path $IconPath -Destination $DesktopIconDst -Force
 
-Write-Host "[NyxiumManager] Compiling $ExeDst via csc.exe..."
-& $CscExe `
-  /nologo `
-  /codepage:65001 `
-  /optimize+ `
-  /platform:x64 `
-  /target:winexe `
-  "/win32icon:$IconPath" `
-  "/out:$ExeDst" `
-  /r:System.dll `
-  /r:System.Drawing.dll `
-  /r:System.Windows.Forms.dll `
-  "/r:$CoreDllDst" `
-  "/r:$WinFormsDllDst" `
-  $CsSource
+$AppVersion = "1.0.0"
+$PkgJsonPath = Join-Path $RepoRoot "package.json"
+if (Test-Path $PkgJsonPath) {
+  $PkgObj = Get-Content -LiteralPath $PkgJsonPath -Raw | ConvertFrom-Json
+  if ($PkgObj -and -not [string]::IsNullOrWhiteSpace([string]$PkgObj.version)) {
+    $AppVersion = [string]$PkgObj.version
+  }
+}
+$AsmVersion = "1.0.0.0"
+if ($AppVersion -match '^(\d+)\.(\d+)\.(\d+)') {
+  $AsmVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+}
+$AsmInfoPath = Join-Path $CacheRoot ("AssemblyInfo-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".cs")
+$AsmInfoContent = @"
+using System.Reflection;
+[assembly: AssemblyTitle("Nyxium Control Center")]
+[assembly: AssemblyProduct("Nyxium Control Center")]
+[assembly: AssemblyVersion("$AsmVersion")]
+[assembly: AssemblyFileVersion("$AsmVersion")]
+[assembly: AssemblyInformationalVersion("$AppVersion")]
+"@
+Set-Content -LiteralPath $AsmInfoPath -Value $AsmInfoContent -Encoding UTF8
+
+Write-Host "[NyxiumManager] Compiling $ExeDst (v$AppVersion) via csc.exe..."
+try {
+  & $CscExe `
+    /nologo `
+    /codepage:65001 `
+    /optimize+ `
+    /platform:x64 `
+    /target:winexe `
+    "/win32icon:$IconPath" `
+    "/out:$ExeDst" `
+    /r:System.dll `
+    /r:System.Drawing.dll `
+    /r:System.Windows.Forms.dll `
+    "/r:$CoreDllDst" `
+    "/r:$WinFormsDllDst" `
+    $CsSource `
+    $AsmInfoPath
+} finally {
+  if (Test-Path -LiteralPath $AsmInfoPath) {
+    Remove-Item -LiteralPath $AsmInfoPath -Force -ErrorAction SilentlyContinue
+  }
+}
 
 if ($LASTEXITCODE -ne 0) {
   throw "csc.exe failed with exit code $LASTEXITCODE"

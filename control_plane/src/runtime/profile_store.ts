@@ -8,10 +8,19 @@ import { parseProfilePayload, type NyxiumProfile } from "../config/profile_schem
 
 export const DEFAULT_PAGE_LIMIT = 20;
 export const MAX_PAGE_LIMIT = 50;
+export const MAX_UI_PAGE_LIMIT = 200;
 
 export interface ListProfilesOptions {
   limit?: number | undefined;
   offset?: number | undefined;
+  /** Allows the dashboard to request pages up to MAX_UI_PAGE_LIMIT (200) while default API stays <= 50. */
+  maxLimit?: number | undefined;
+  group?: string | undefined;
+  folderId?: string | undefined;
+  folderIds?: readonly string[] | undefined;
+  query?: string | undefined;
+  tag?: string | undefined;
+  browserRuntime?: string | undefined;
 }
 
 export interface ListProfilesPage {
@@ -21,9 +30,64 @@ export interface ListProfilesPage {
   offset: number;
 }
 
+export type ProfileTrashMutation = "changed" | "unchanged" | "missing";
+
+export class ProfileInTrashError extends Error {
+  constructor(profileId: string) {
+    super(`Hồ sơ "${profileId}" đang trong Thùng rác`);
+  }
+}
+
+export interface TrashedProfileView {
+  id: string;
+  name: string;
+  group?: string | undefined;
+  trashedAt: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function resolveProfilePage(opts: ListProfilesOptions) {
+  const parseNumber = (value: unknown) => {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.trunc(number) : undefined;
+  };
+  const requestedMax = parseNumber(opts.maxLimit) ?? MAX_PAGE_LIMIT;
+  const cap = Math.min(MAX_UI_PAGE_LIMIT, Math.max(1, requestedMax));
+  return {
+    appliedLimit: Math.min(cap, Math.max(1, parseNumber(opts.limit) ?? DEFAULT_PAGE_LIMIT)),
+    offset: Math.max(0, parseNumber(opts.offset) ?? 0),
+  };
+}
+
 export interface ProfileStoreOptions {
   allowPrivateProxyForTesting?: boolean | undefined;
 }
+
+const PROXY_POOL_TABLE_DDL = `
+  CREATE TABLE IF NOT EXISTS proxy_pool (
+    id TEXT PRIMARY KEY,
+    protocol TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    username TEXT,
+    password TEXT,
+    rotation_url TEXT,
+    label TEXT,
+    last_country TEXT,
+    last_timezone TEXT,
+    last_ip TEXT,
+    last_latency_ms INTEGER,
+    last_checked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(protocol, host, port)
+  );
+  CREATE INDEX IF NOT EXISTS idx_proxy_pool_updated ON proxy_pool(updated_at DESC, id ASC);
+`;
 
 export class ProfileStore {
   private readonly db: Database;
@@ -38,7 +102,12 @@ export class ProfileStore {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
-    this.initSchema();
+    try {
+      this.initSchema();
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
   }
 
   private initSchema(): void {
@@ -64,25 +133,7 @@ export class ProfileStore {
     if (this.userVersion() < 2) {
       const migrateV2 = this.db.transaction(() => {
         this.db.exec(`
-          CREATE TABLE IF NOT EXISTS proxy_pool (
-            id TEXT PRIMARY KEY,
-            protocol TEXT NOT NULL,
-            host TEXT NOT NULL,
-            port INTEGER NOT NULL,
-            username TEXT,
-            password TEXT,
-            rotation_url TEXT,
-            label TEXT,
-            last_country TEXT,
-            last_timezone TEXT,
-            last_ip TEXT,
-            last_latency_ms INTEGER,
-            last_checked_at TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(protocol, host, port)
-          );
-          CREATE INDEX IF NOT EXISTS idx_proxy_pool_updated ON proxy_pool(updated_at DESC, id ASC);
+          ${PROXY_POOL_TABLE_DDL}
 
           CREATE TABLE IF NOT EXISTS profile_templates (
             id TEXT PRIMARY KEY,
@@ -139,6 +190,170 @@ export class ProfileStore {
         `);
       });
       migrateV2();
+    }
+    if (this.userVersion() < 3) {
+      this.db.transaction(() => {
+        this.db.exec(`
+          ALTER TABLE profiles ADD COLUMN trashed_at TEXT;
+          CREATE INDEX idx_profiles_trash ON profiles(trashed_at DESC, id ASC);
+          PRAGMA user_version = 3;
+        `);
+      })();
+    }
+    if (this.userVersion() < 4) {
+      this.db.transaction(() => {
+        this.db.exec(`
+          ALTER TABLE profiles ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE profiles ADD COLUMN folder_id TEXT;
+          CREATE INDEX idx_profiles_folder ON profiles(folder_id, updated_at DESC);
+
+          CREATE TABLE IF NOT EXISTS folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            parent_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+            color TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX idx_folders_parent ON folders(parent_id, name ASC);
+
+          CREATE TABLE IF NOT EXISTS registered_groups (
+            name TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS extensions (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'chromium',
+            source TEXT NOT NULL DEFAULT 'archive',
+            version TEXT,
+            load_path TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS profile_extensions (
+            profile_id TEXT NOT NULL,
+            extension_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(profile_id, extension_id),
+            FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE,
+            FOREIGN KEY(extension_id) REFERENCES extensions(id) ON DELETE CASCADE
+          );
+
+          CREATE TABLE IF NOT EXISTS agent_secrets (
+            name TEXT PRIMARY KEY,
+            value_encrypted TEXT NOT NULL,
+            description TEXT,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_members (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT,
+            role TEXT NOT NULL DEFAULT 'viewer',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_grants (
+            member_id TEXT NOT NULL,
+            folder_id TEXT,
+            profile_id TEXT,
+            permission TEXT NOT NULL DEFAULT 'view',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(member_id, folder_id, profile_id),
+            FOREIGN KEY(member_id) REFERENCES workspace_members(id) ON DELETE CASCADE
+          );
+
+          CREATE TABLE IF NOT EXISTS api_keys (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            prefix TEXT NOT NULL,
+            key_hash TEXT NOT NULL UNIQUE,
+            scopes TEXT NOT NULL DEFAULT 'local-api',
+            created_at TEXT NOT NULL,
+            last_used_at TEXT,
+            revoked_at TEXT
+          );
+
+          CREATE TABLE IF NOT EXISTS scripts (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            language TEXT NOT NULL,
+            source TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1,
+            author TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS script_runs (
+            id TEXT PRIMARY KEY,
+            script_id TEXT NOT NULL,
+            script_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            profiles_json TEXT NOT NULL,
+            log_text TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            finished_at TEXT
+          );
+          CREATE INDEX IF NOT EXISTS idx_script_runs_created ON script_runs(created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS on_open_scripts (
+            profile_id TEXT PRIMARY KEY,
+            script_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+          );
+
+          PRAGMA user_version = 4;
+        `);
+      })();
+    }
+    if (this.userVersion() < 5) {
+      const hasProxyPool = Boolean(
+        this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proxy_pool'").get()
+      );
+      const hasCol = (table: string, col: string): boolean => {
+        const cols = this.db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+        return cols.some((c) => c.name === col);
+      };
+      this.db.transaction(() => {
+        if (!hasProxyPool) {
+          this.db.exec(PROXY_POOL_TABLE_DDL);
+        }
+        if (!hasCol("proxy_pool", "mark")) {
+          this.db.exec("ALTER TABLE proxy_pool ADD COLUMN mark TEXT NOT NULL DEFAULT 'untested';");
+        }
+        if (!hasCol("proxy_pool", "change_ip_url")) {
+          this.db.exec("ALTER TABLE proxy_pool ADD COLUMN change_ip_url TEXT;");
+        }
+        if (!hasCol("proxy_pool", "dismissed_country")) {
+          this.db.exec("ALTER TABLE proxy_pool ADD COLUMN dismissed_country TEXT;");
+        }
+        if (!hasCol("proxy_pool", "last_detail_json")) {
+          this.db.exec("ALTER TABLE proxy_pool ADD COLUMN last_detail_json TEXT;");
+        }
+        if (!hasCol("script_runs", "trigger_type")) {
+          this.db.exec("ALTER TABLE script_runs ADD COLUMN trigger_type TEXT NOT NULL DEFAULT 'manual';");
+        }
+        if (!hasCol("script_runs", "schedule_id")) {
+          this.db.exec("ALTER TABLE script_runs ADD COLUMN schedule_id TEXT;");
+        }
+        this.db.exec("PRAGMA user_version = 5;");
+      })();
     }
   }
 
@@ -209,12 +424,6 @@ export class ProfileStore {
   upsertProfile(rawPayload: unknown, eventType = "upsert"): NyxiumProfile {
     const parseOpts = { allowPrivateProxyForTesting: this.allowPrivateProxyForTesting };
     const profile = parseProfilePayload(rawPayload, parseOpts);
-    const conflictId = this.findCaseInsensitiveConflict(profile.id);
-    if (conflictId !== null) {
-      throw new Error(
-        `Profile ID "${profile.id}" collides case-insensitively with existing profile "${conflictId}"`
-      );
-    }
     const coherence = validateProfileCoherence(profile);
     if (!coherence.valid) {
       const msg = coherence.findings
@@ -224,29 +433,34 @@ export class ProfileStore {
       throw new Error(`Coherence validation failed: ${msg}`);
     }
 
-    const existingRow = this.db
-      .query("SELECT json_payload FROM profiles WHERE id = ?1")
-      .get(profile.id) as { json_payload: string } | null;
-    const preservedCreatedAt = existingRow
-      ? (parseProfilePayload(JSON.parse(existingRow.json_payload), parseOpts).createdAt)
-      : profile.createdAt;
-
-    const updatedAt = new Date().toISOString();
-    const stored: NyxiumProfile = { ...profile, createdAt: preservedCreatedAt, updatedAt };
-    const serialized = JSON.stringify(stored);
-
-    const tx = this.db.transaction(() => {
+    return this.db.transaction(() => {
+      if (this.db.query("SELECT 1 FROM profiles WHERE LOWER(id) = LOWER(?1) AND trashed_at IS NOT NULL").get(profile.id)) {
+        throw new ProfileInTrashError(profile.id);
+      }
+      const conflictId = this.findCaseInsensitiveConflict(profile.id);
+      if (conflictId !== null) {
+        throw new Error(`Profile ID "${profile.id}" collides case-insensitively with existing profile "${conflictId}"`);
+      }
+      const existingRow = this.db.query("SELECT json_payload, version FROM profiles WHERE id = ?1")
+        .get(profile.id) as { json_payload: string; version: number } | null;
+      const createdAt = existingRow ? parseProfilePayload(JSON.parse(existingRow.json_payload), parseOpts).createdAt : profile.createdAt;
+      const updatedAt = new Date().toISOString();
+      const nextVersion = existingRow ? Math.max(1, existingRow.version) + 1 : 1;
+      const stored: NyxiumProfile = { ...profile, createdAt, updatedAt, revision: nextVersion };
+      const serialized = JSON.stringify(stored);
       this.db
         .query(
-          `INSERT INTO profiles (id, name, engine_version, json_payload, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5)
+          `INSERT INTO profiles (id, name, engine_version, json_payload, updated_at, version, folder_id)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              engine_version = excluded.engine_version,
              json_payload = excluded.json_payload,
-             updated_at = excluded.updated_at`
+             updated_at = excluded.updated_at,
+             version = excluded.version,
+             folder_id = excluded.folder_id`
         )
-        .run(stored.id, stored.name, stored.engineVersion, serialized, updatedAt);
+        .run(stored.id, stored.name, stored.engineVersion, serialized, updatedAt, nextVersion, stored.folderId ?? null);
 
       this.db
         .query(
@@ -254,15 +468,14 @@ export class ProfileStore {
            VALUES (?1, ?2, ?3, ?4)`
         )
         .run(stored.id, eventType, `os=${stored.fingerprint.os},noise=${stored.fingerprint.noiseStrategy}`, updatedAt);
-    });
-    tx();
-    return stored;
+      return stored;
+    })();
   }
 
   getProfile(profileId: string): NyxiumProfile | null {
     const safeId = assertSafeProfileId(profileId);
     const row = this.db
-      .query("SELECT json_payload FROM profiles WHERE id = ?1")
+      .query("SELECT json_payload FROM profiles WHERE id = ?1 AND trashed_at IS NULL")
       .get(safeId) as { json_payload: string } | null;
     if (!row) return null;
     return parseProfilePayload(JSON.parse(row.json_payload), {
@@ -273,38 +486,184 @@ export class ProfileStore {
   deleteProfile(profileId: string): boolean {
     const safeId = assertSafeProfileId(profileId);
     const tx = this.db.transaction(() => {
-      const info = this.db.query("DELETE FROM profiles WHERE id = ?1").run(safeId);
+      const info = this.db.query("DELETE FROM profiles WHERE id = ?1 AND trashed_at IS NULL").run(safeId);
       return info.changes > 0;
     });
     return tx();
   }
 
-  listProfiles(opts: ListProfilesOptions = {}): ListProfilesPage {
-    const parseOptNum = (v: unknown): number | undefined => {
-      if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
-      if (typeof v === "string") {
-        const t = v.trim();
-        if (t.length === 0) return undefined;
-        const n = Number(t);
-        return Number.isFinite(n) ? n : undefined;
-      }
-      return undefined;
-    };
-    const rawLimit = parseOptNum(opts.limit);
-    const rawOffset = parseOptNum(opts.offset);
-    const safeLimit = rawLimit !== undefined ? Math.trunc(rawLimit) : DEFAULT_PAGE_LIMIT;
-    const safeOffset = rawOffset !== undefined ? Math.trunc(rawOffset) : 0;
-    const appliedLimit = Math.min(MAX_PAGE_LIMIT, Math.max(1, safeLimit));
-    const offset = Math.max(0, safeOffset);
+  purgeProfile(profileId: string): boolean {
+    const safeId = assertSafeProfileId(profileId);
+    const info = this.db.query("DELETE FROM profiles WHERE id = ?1 AND trashed_at IS NOT NULL").run(safeId);
+    return info.changes > 0;
+  }
 
-    const totalRow = this.db.query("SELECT COUNT(*) AS cnt FROM profiles").get() as {
+  registerGroup(name: string): void {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 64 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+      throw new Error("Invalid group name");
+    }
+    this.db.query(
+      "INSERT OR IGNORE INTO registered_groups (name, created_at) VALUES (?1, ?2)"
+    ).run(trimmed, new Date().toISOString());
+  }
+
+  listGroups(): string[] {
+    const rows = this.db
+      .query(
+        `SELECT DISTINCT group_name FROM (
+           SELECT name AS group_name FROM registered_groups
+           UNION
+           SELECT json_extract(json_payload, '$.group') AS group_name FROM profiles WHERE trashed_at IS NULL
+         ) WHERE group_name IS NOT NULL AND TRIM(group_name) != '' ORDER BY group_name ASC LIMIT 500`
+      )
+      .all() as Array<{ group_name: string }>;
+    return rows.map((row) => row.group_name);
+  }
+
+  moveActiveProfilesToFolder(
+    ids: readonly string[],
+    folderId: string | undefined,
+    groupName?: string | undefined
+  ): { updated: number; unchanged: number } | null {
+    const safeIds = ids.map((id) => assertSafeProfileId(id));
+    if (safeIds.length === 0 || new Set(safeIds.map((id) => id.toLowerCase())).size !== safeIds.length) {
+      throw new Error("Danh sách ID hồ sơ không hợp lệ hoặc bị trùng lặp");
+    }
+    const find = this.db.query("SELECT json_payload, version FROM profiles WHERE id = ?1 AND trashed_at IS NULL");
+    const save = this.db.query(
+      "UPDATE profiles SET json_payload = ?1, updated_at = ?2, version = ?3, folder_id = ?4 WHERE id = ?5 AND trashed_at IS NULL"
+    );
+    return this.db.transaction(() => {
+      const rows = safeIds.map((id) => find.get(id) as { json_payload: string; version: number } | null);
+      if (rows.some((row) => row === null)) return null;
+      const now = new Date().toISOString();
+      let updated = 0;
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const id = safeIds[i];
+        if (!row || !id) continue;
+        const parsed: unknown = JSON.parse(row.json_payload);
+        if (!isRecord(parsed)) throw new Error(`Stored profile payload for "${id}" is invalid`);
+        const nextFolder = folderId ?? undefined;
+        const nextGroup = groupName !== undefined ? groupName : parsed.group;
+        if (parsed.folderId === nextFolder && parsed.group === nextGroup) continue;
+        const nextVersion = Math.max(1, row.version) + 1;
+        const payload: Record<string, unknown> = { ...parsed, group: nextGroup, folderId: nextFolder, updatedAt: now, revision: nextVersion };
+        if (nextGroup === undefined) delete payload.group;
+        if (nextFolder === undefined) delete payload.folderId;
+        save.run(JSON.stringify(payload), now, nextVersion, nextFolder ?? null, id);
+        updated += 1;
+      }
+      return { updated, unchanged: safeIds.length - updated };
+    })();
+  }
+
+  moveActiveProfilesToGroup(ids: readonly string[], group: string | undefined): { updated: number; unchanged: number } | null {
+    const safeIds = ids.map((id) => assertSafeProfileId(id));
+    if (safeIds.length === 0 || new Set(safeIds.map((id) => id.toLowerCase())).size !== safeIds.length) {
+      throw new Error("Danh sách ID hồ sơ không hợp lệ hoặc bị trùng lặp");
+    }
+    const find = this.db.query("SELECT json_payload FROM profiles WHERE id = ?1 AND trashed_at IS NULL");
+    const save = this.db.query("UPDATE profiles SET json_payload = ?1, updated_at = ?2 WHERE id = ?3 AND trashed_at IS NULL");
+    return this.db.transaction(() => {
+      const rows = safeIds.map((id) => find.get(id) as { json_payload: string } | null);
+      if (rows.some((row) => row === null)) return null;
+      const now = new Date().toISOString();
+      const changes = rows.flatMap((row, index) => {
+        const id = safeIds[index];
+        if (!row || id === undefined) return [];
+        const parsed: unknown = JSON.parse(row.json_payload);
+        if (!isRecord(parsed)) {
+          throw new Error(`Stored profile payload for "${id}" is invalid`);
+        }
+        if (parsed.group === group) return [];
+        return [save.run(JSON.stringify({ ...parsed, group, updatedAt: now }), now, id).changes];
+      });
+      return { updated: changes.length, unchanged: safeIds.length - changes.length };
+    })();
+  }
+
+  hasStoredProfiles(): boolean {
+    return this.db.query("SELECT 1 FROM profiles LIMIT 1").get() !== null;
+  }
+
+  trashProfile(profileId: string): ProfileTrashMutation {
+    return this.setProfileTrashState(profileId, true);
+  }
+
+  restoreProfile(profileId: string): ProfileTrashMutation {
+    return this.setProfileTrashState(profileId, false);
+  }
+
+  private setProfileTrashState(profileId: string, inTrash: boolean): ProfileTrashMutation {
+    const safeId = assertSafeProfileId(profileId);
+    return this.db.transaction(() => {
+      const row = this.db.query("SELECT trashed_at FROM profiles WHERE id = ?1").get(safeId) as
+        { trashed_at: string | null } | null;
+      if (!row) return "missing";
+      if ((row.trashed_at !== null) === inTrash) return "unchanged";
+      const now = new Date().toISOString();
+      this.db.query("UPDATE profiles SET trashed_at = ?1 WHERE id = ?2").run(inTrash ? now : null, safeId);
+      this.db.query("INSERT INTO profile_events (profile_id, event_type, detail, created_at) VALUES (?1, ?2, '', ?3)")
+        .run(safeId, inTrash ? "trash" : "restore", now);
+      return "changed";
+    })();
+  }
+
+  listTrashedProfiles(opts: ListProfilesOptions = {}) {
+    const { appliedLimit, offset } = resolveProfilePage(opts);
+    const total = this.db.query("SELECT COUNT(*) AS cnt FROM profiles WHERE trashed_at IS NOT NULL").get() as { cnt: number };
+    const items = this.db.query(`
+      SELECT id, name, json_extract(json_payload, '$.group') AS groupName, trashed_at AS trashedAt
+      FROM profiles WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC, id ASC LIMIT ?1 OFFSET ?2
+    `).all(appliedLimit, offset) as Array<{ id: string; name: string; groupName: string | null; trashedAt: string }>;
+    return { appliedLimit, offset, total: total.cnt, items: items.map(({ id, name, groupName, trashedAt }): TrashedProfileView => ({
+      id, name, trashedAt, ...(groupName === null ? {} : { group: groupName }),
+    })) };
+  }
+
+  listProfiles(opts: ListProfilesOptions = {}): ListProfilesPage {
+    const { appliedLimit, offset } = resolveProfilePage(opts);
+    const clauses: string[] = ["trashed_at IS NULL"];
+    const args: Array<string | number> = [];
+    if (typeof opts.group === "string" && opts.group.trim().length > 0) {
+      clauses.push("json_extract(json_payload, '$.group') = ?");
+      args.push(opts.group.trim());
+    }
+    const folderFilter = [
+      ...(opts.folderId ? [opts.folderId] : []),
+      ...(opts.folderIds ?? []),
+    ].filter((id) => typeof id === "string" && id.trim().length > 0);
+    if (folderFilter.length > 0) {
+      const placeholders = folderFilter.map(() => "?").join(", ");
+      clauses.push(`(folder_id IN (${placeholders}) OR json_extract(json_payload, '$.folderId') IN (${placeholders}))`);
+      args.push(...folderFilter, ...folderFilter);
+    }
+    if (typeof opts.tag === "string" && opts.tag.trim().length > 0) {
+      clauses.push("EXISTS (SELECT 1 FROM json_each(json_payload, '$.tags') WHERE json_each.value = ?)");
+      args.push(opts.tag.trim());
+    }
+    if (typeof opts.browserRuntime === "string" && opts.browserRuntime.trim().length > 0) {
+      clauses.push("COALESCE(json_extract(json_payload, '$.browserRuntime'), 'nyxium') = ?");
+      args.push(opts.browserRuntime.trim());
+    }
+    if (typeof opts.query === "string" && opts.query.trim().length > 0) {
+      const like = `%${opts.query.trim().toLowerCase()}%`;
+      clauses.push(
+        "(LOWER(id) LIKE ? OR LOWER(name) LIKE ? OR LOWER(COALESCE(json_extract(json_payload, '$.group'), '')) LIKE ? OR LOWER(COALESCE(json_extract(json_payload, '$.notes'), '')) LIKE ? OR LOWER(COALESCE(json_extract(json_payload, '$.username'), '')) LIKE ?)"
+      );
+      args.push(like, like, like, like, like);
+    }
+    const whereSql = clauses.join(" AND ");
+    const totalRow = this.db.query(`SELECT COUNT(*) AS cnt FROM profiles WHERE ${whereSql}`).get(...args) as {
       cnt: number;
     } | null;
     const rows = this.db
       .query(
-        "SELECT json_payload FROM profiles ORDER BY updated_at DESC, id ASC LIMIT ?1 OFFSET ?2"
+        `SELECT json_payload FROM profiles WHERE ${whereSql} ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?`
       )
-      .all(appliedLimit, offset) as Array<{ json_payload: string }>;
+      .all(...args, appliedLimit, offset) as Array<{ json_payload: string }>;
 
     const parseOpts = { allowPrivateProxyForTesting: this.allowPrivateProxyForTesting };
     const items = rows.map((r) => parseProfilePayload(JSON.parse(r.json_payload), parseOpts));
@@ -316,7 +675,20 @@ export class ProfileStore {
     };
   }
 
+  listAllProfilesForExport(): NyxiumProfile[] {
+    const rows = this.db
+      .query("SELECT json_payload FROM profiles WHERE trashed_at IS NULL ORDER BY updated_at DESC, id ASC LIMIT 10000")
+      .all() as Array<{ json_payload: string }>;
+    const parseOpts = { allowPrivateProxyForTesting: this.allowPrivateProxyForTesting };
+    return rows.map((row) => parseProfilePayload(JSON.parse(row.json_payload), parseOpts));
+  }
+
   close(): void {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // ignore if database is readonly or already finalized
+    }
     this.db.close();
   }
 }

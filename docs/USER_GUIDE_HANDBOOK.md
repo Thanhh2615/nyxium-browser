@@ -82,7 +82,7 @@
 
 Nyxium được thiết kế theo kiến trúc tách bạch giữa **bộ điều khiển hồ sơ (Control Plane)** và **nhân trình duyệt bản địa (Engine `nyxium.exe` trên Windows / `WKWebView` + lõi C++20 `nyxium_core` trên iOS 17+)**:
 
-- **Nyxium Control Center:** Ứng dụng quản lý trung tâm chạy trên `http://127.0.0.1:43180` (lưu dữ liệu cục bộ bằng SQLite chế độ WAL `PRAGMA user_version = 2` tại `%LOCALAPPDATA%\Nyxium\nyxium_profiles.sqlite`), cho phép tạo từ mẫu, phân nhóm, quản lý Kho Proxy tập trung, bật/tắt lá chắn quyền riêng tư, chạy bộ lọc MV3 mở rộng, làm ấm cookie, đồng bộ đa cửa sổ và xuất hồ sơ sang iOS qua QR LAN.
+- **Nyxium Control Center:** Ứng dụng quản lý trung tâm chạy trên `http://127.0.0.1:43180` (lưu dữ liệu cục bộ bằng SQLite chế độ WAL `PRAGMA user_version = 5` tại `%LOCALAPPDATA%\Nyxium\nyxium_profiles.sqlite`), hỗ trợ giao diện OLED tối giản, thư mục lồng nhau, Extensions (`.zip`/`.crx`/Web Store & `.xpi`/AMO), Scripts JS/Python & Lịch chạy tự động, Kho Runtime đa nhân (`Nyxium 154`, `Chromium 159`, `Firefox 159`, `CloakBrowser`), Kho Proxy tập trung, lá chắn quyền riêng tư MV3, làm ấm cookie, đồng bộ đa cửa sổ, Local API 14 endpoint tương thích AdsPower, MCP Server 53 công cụ (`22` Nyxium + `31` Playwright), cập nhật thống nhất Desktop/Browser, Cài đặt hợp nhất tab **`Tất cả`**, và xuất hồ sơ sang iOS qua QR LAN.
 - **Nyxium Engine (`154.0.8037.57-nyx.1`):** Trình duyệt Chromium nhân 154 đã tinh chỉnh để đọc cầu nối cấu hình runtime (`config.nyxium` + cờ `--chrome-*` / `--nyx-*`) kết hợp gói mở rộng MV3 tự sinh theo từng hồ sơ (`nyxium_ext`), đồng bộ danh tính phần cứng, chuẩn Client Hints 3-brand (`Chromium`, `Google Chrome`, `Not A(Brand`), giới hạn `deviceMemory <= 8 GB` và cô lập bộ nhớ phiên tuyệt đối.
 - **Nyxium Native iOS 17+:** Ứng dụng Swift 6 / SwiftUI cô lập từng hồ sơ bằng `WKWebsiteDataStore(forIdentifier:)` theo UUID, Loopback Relay riêng, khóa Face ID / Privacy Curtain che cả màn hình phụ, Reader Mode, Element Zapper, Quick Burn và nhận hồ sơ mã hóa `.nyxpack` trực tiếp từ Windows qua QR LAN.
 
@@ -599,9 +599,9 @@ Google reCAPTCHA (`google.com/sorry/index`), Cloudflare Turnstile và các hệ 
 ### 11.2 Danh mục tài liệu kỹ thuật chuyên sâu
 
 Nếu bạn muốn xem sâu hơn về kiến trúc mã nguồn, thuật toán chống phát hiện hoặc API/MCP tự động hóa:
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Kiến trúc 2 tầng C++20 & Control Plane, vòng đời phiên, SQLite WAL v2 và hàng đợi ưu tiên.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Kiến trúc 2 tầng C++20 & Control Plane, vòng đời phiên, SQLite WAL v5, 0 vòng phụ thuộc module và hàng đợi ưu tiên.
 - [ANTIDETECT_PARITY.md](ANTIDETECT_PARITY.md) — Toán học Canvas/Audio/ClientRects, GPU Anchors, Text Buckets, `StockCostParity` và các cổng kiểm định parity.
 - [CLI_AND_CONFIG_REFERENCE.md](CLI_AND_CONFIG_REFERENCE.md) — Toàn bộ các cờ `--nyx-*`, JSON Schema `NyxiumProfile`, bộ mã hóa cấu hình và thiết lập biến môi trường.
 - [SECURITY_AND_ISOLATION.md](SECURITY_AND_ISOLATION.md) — Mô hình bảo mật SSRF IPv4/IPv6, chống DNS rebinding, Loopback Proxy Relay, `.nyxpack` AES-256-GCM và `HardenedCdpClient`.
-- [API_AND_OPERATIONS.md](API_AND_OPERATIONS.md) — Tham chiếu HTTP API, `NyxiumMcpGateway` JSON-RPC 2.0 và quy trình đóng gói / vận hành.
+- [API_AND_OPERATIONS.md](API_AND_OPERATIONS.md) — Tham chiếu HTTP API, Local API 14 endpoint (`/openapi.json` / `docs/local-api.openapi.json`), MCP 53 công cụ (`POST /mcp` & `agent/nyxium-mcp.mjs`), `NyxiumMcpGateway` và quy trình đóng gói `scripts/package_release.ps1` (gồm cả `Nyxium-ControlPlane-v<version>.zip`).
 - [IOS_SIDELOAD_GUIDE.md](IOS_SIDELOAD_GUIDE.md) — Hướng dẫn tải `.ipa`/`.tipa` không cần Mac, phân quyền `Info.plist` không entitlement trả phí và sử dụng trọn bộ tính năng Nyxium iOS 17+.

@@ -290,7 +290,7 @@ export class ProxyPoolStore {
   findDuplicateProfileAssignments(): DuplicateProxyConflict[] {
     const rows = this.store
       .dbHandle()
-      .query("SELECT id, name, json_payload FROM profiles ORDER BY id ASC LIMIT 2000")
+      .query("SELECT id, name, json_payload FROM profiles WHERE trashed_at IS NULL ORDER BY id ASC LIMIT 2000")
       .all() as Array<{ id: string; name: string; json_payload: string }>;
 
     const groups = new Map<string, { profileIds: string[]; profileNames: string[] }>();
@@ -417,6 +417,13 @@ export class ProxyPoolStore {
     }
   }
 
+  async probeUpstream(
+    upstream: UpstreamProxy,
+    opts: CheckProxyOpts = {}
+  ): Promise<ProxyGeoCheckResult> {
+    return this.probeUpstreamGeo(upstream, opts);
+  }
+
   async checkEntryViaRelay(
     id: string,
     opts: CheckProxyOpts = {}
@@ -495,8 +502,20 @@ export class ProxyPoolStore {
       throw new Error(geo.error ?? "GeoIP probe failed while aligning profile locale");
     }
 
+    const current = this.store.getProfile(profileId);
+    if (!current) throw new Error(`Profile "${profileId}" not found`);
+    const proxyChanged =
+      current.proxy?.protocol !== profile.proxy?.protocol ||
+      current.proxy?.host !== profile.proxy?.host ||
+      current.proxy?.port !== profile.proxy?.port ||
+      current.proxy?.username !== profile.proxy?.username ||
+      current.proxy?.password !== profile.proxy?.password ||
+      current.proxy?.rotationUrl !== profile.proxy?.rotationUrl;
+    if (proxyChanged) {
+      throw new Error("Proxy configuration changed during GeoIP probe; please retry");
+    }
     const alignedCandidate = applyGeoIpAlignmentToProfile(
-      profile,
+      current,
       geo.countryCode,
       geo.timezoneId
     );

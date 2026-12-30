@@ -1,9 +1,9 @@
 import { fnv1a32NonZero } from "../fingerprint/real_variation";
 import { isForbiddenIp, isLocalhostName } from "../network/ssrf_policy";
+import type { CpuArch, OsType, ScreenSpec, TextVariationBucket } from "./fingerprint_types";
 import { assertSafeProfileId, validateCustomNo } from "./profile_id";
 
-export type OsType = "windows" | "macos" | "linux";
-export type CpuArch = "x64" | "arm64";
+export type { CpuArch, OsType, ScreenSpec, TextVariationBucket } from "./fingerprint_types";
 export type NoiseStrategy = "zero-pixel-noise" | "noise-pro" | "noise-brave";
 export type ProxyProtocol = "http" | "https" | "socks5";
 export type WebRtcPolicy = "default_public_interface_only" | "disable_non_proxied_udp";
@@ -11,6 +11,13 @@ export type PopupMode = "native" | "block" | "allow";
 export type ClipboardMode = "native" | "block" | "isolate";
 export type AdBlockLevel = "standard" | "strict";
 export type DohMode = "off" | "cloudflare" | "google" | "quad9" | "custom";
+export type BrowserRuntimeId = "nyxium" | "chromium-159" | "firefox-159" | "cloakbrowser";
+export const BROWSER_RUNTIME_IDS: readonly BrowserRuntimeId[] = [
+  "nyxium",
+  "chromium-159",
+  "firefox-159",
+  "cloakbrowser",
+];
 
 export interface UpstreamProxy {
   protocol: ProxyProtocol;
@@ -19,22 +26,6 @@ export interface UpstreamProxy {
   username?: string | undefined;
   password?: string | undefined;
   rotationUrl?: string | undefined;
-}
-
-export interface TextVariationBucket {
-  id: string;
-  weight: number;
-  fontHinting: string;
-  subpixelRendering: string;
-  clearTypeGamma?: number | undefined;
-  clearTypeContrast?: number | undefined;
-}
-
-export interface ScreenSpec {
-  width: number;
-  height: number;
-  colorDepth: number;
-  deviceScaleFactor: number;
 }
 
 export interface FingerprintConfig {
@@ -94,8 +85,19 @@ export interface NyxiumProfile {
   fingerprintSeed: number;
   customNo?: string | undefined;
   group?: string | undefined;
+  folderId?: string | undefined;
+  tags?: string[] | undefined;
   notes?: string | undefined;
   bookmarks?: ProfileBookmark[] | undefined;
+  browserRuntime?: BrowserRuntimeId | undefined;
+  totpSecret?: string | undefined;
+  username?: string | undefined;
+  password?: string | undefined;
+  email?: string | undefined;
+  emailPassword?: string | undefined;
+  platform?: string | undefined;
+  accId?: string | undefined;
+  revision?: number | undefined;
   proxy?: UpstreamProxy | undefined;
   fingerprint: FingerprintConfig;
   policy: ProfilePolicyConfig;
@@ -166,7 +168,7 @@ function parseCpuArch(v: unknown): CpuArch {
   throw new Error(`Unsupported cpuArch: ${s}`);
 }
 
-function parseNoiseStrategy(v: unknown): NoiseStrategy {
+export function parseNoiseStrategy(v: unknown): NoiseStrategy {
   if (v === undefined) return "zero-pixel-noise";
   const s = asNonEmptyString(v, "fingerprint.noiseStrategy").toLowerCase();
   if (s === "zero-pixel-noise" || s === "noise-pro" || s === "noise-brave") return s;
@@ -306,7 +308,7 @@ function parseDohCustomUrl(raw: unknown, allowPrivate: boolean): string | undefi
   return trimmed;
 }
 
-function parseGroupName(raw: unknown): string | undefined {
+export function parseGroupName(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "string") {
     throw new Error("group must be a string");
@@ -317,6 +319,18 @@ function parseGroupName(raw: unknown): string | undefined {
     throw new Error("Invalid group name: exceeds 64 chars or contains control characters");
   }
   return trimmed;
+}
+
+function parseProfileTags(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length > 20) throw new Error("Thẻ phải là danh sách tối đa 20 mục");
+  const tags = raw.map((value: unknown) => {
+    if (typeof value !== "string" || /[\x00-\x1f\x7f-\x9f]/.test(value)) throw new Error("Thẻ chứa ký tự không hợp lệ");
+    const tag = value.trim().normalize("NFC");
+    if (!tag || tag.length > 32) throw new Error("Mỗi thẻ phải có từ 1 đến 32 ký tự");
+    return tag;
+  });
+  return [...new Set(tags)];
 }
 
 function parseNotes(raw: unknown): string | undefined {
@@ -331,6 +345,66 @@ function parseNotes(raw: unknown): string | undefined {
     throw new Error("notes exceeds maximum length of 2000 characters");
   }
   return raw.trim().length > 0 ? raw : undefined;
+}
+
+function parseBrowserRuntime(raw: unknown): BrowserRuntimeId | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw new Error("browserRuntime must be a string");
+  const value = raw.trim().toLowerCase();
+  if (!value) return undefined;
+  if (value === "nyxium" || value === "nyxium-154" || value === "chromium-154" || value === "154") {
+    return "nyxium";
+  }
+  if (value === "chromium-159" || value === "chromium159" || value === "159") {
+    return "chromium-159";
+  }
+  if (value === "firefox-159" || value === "firefox" || value === "camoufox") {
+    return "firefox-159";
+  }
+  if (value === "cloakbrowser" || value === "cloak") {
+    return "cloakbrowser";
+  }
+  throw new Error(`Unsupported browserRuntime: ${raw}`);
+}
+
+function parseFolderId(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw new Error("folderId must be a string");
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(trimmed)) {
+    throw new Error("folderId must be 1..64 alphanumeric, underscore or dash characters");
+  }
+  return trimmed;
+}
+
+function parseTotpSecret(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw new Error("totpSecret must be a string");
+  const normalized = raw.replace(/[\s-]+/g, "").toUpperCase();
+  if (!normalized) return undefined;
+  if (!/^[A-Z2-7]{8,128}$/.test(normalized)) {
+    throw new Error("totpSecret must be a Base32 string (8..128 chars, A-Z and 2-7)");
+  }
+  return normalized;
+}
+
+function parseAccountText(raw: unknown, field: string, maxLen: number): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw new Error(`${field} must be a string`);
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw)) {
+    throw new Error(`${field} contains invalid control characters`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > maxLen) throw new Error(`${field} exceeds maximum length of ${maxLen}`);
+  return trimmed;
+}
+
+function parseRevision(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const num = Math.trunc(coerceFiniteNumber(raw, "revision", 1, 1_000_000_000));
+  return num;
 }
 
 function parseBookmarks(raw: unknown): ProfileBookmark[] | undefined {
@@ -532,8 +606,19 @@ export function parseProfilePayload(
   const fingerprintSeed = parsedFingerprintSeed ?? fnv1a32NonZero(seed);
   const customNo = validateCustomNo(raw.customNo);
   const group = parseGroupName(raw.group);
+  const tags = parseProfileTags(raw.tags);
   const notes = parseNotes(raw.notes);
   const bookmarks = parseBookmarks(raw.bookmarks);
+  const folderId = parseFolderId(raw.folderId);
+  const browserRuntime = parseBrowserRuntime(raw.browserRuntime);
+  const totpSecret = parseTotpSecret(raw.totpSecret);
+  const username = parseAccountText(raw.username, "username", 512);
+  const password = parseAccountText(raw.password, "password", 512);
+  const email = parseAccountText(raw.email, "email", 512);
+  const emailPassword = parseAccountText(raw.emailPassword, "emailPassword", 512);
+  const platform = parseAccountText(raw.platform, "platform", 128);
+  const accId = parseAccountText(raw.accId, "accId", 64);
+  const revision = parseRevision(raw.revision);
 
   const webrtcRaw =
     typeof fpRaw.webrtcPolicy === "string" ? fpRaw.webrtcPolicy : "disable_non_proxied_udp";
@@ -558,8 +643,19 @@ export function parseProfilePayload(
     fingerprintSeed,
     ...(customNo !== undefined ? { customNo } : {}),
     ...(group !== undefined ? { group } : {}),
+    ...(folderId !== undefined ? { folderId } : {}),
+    ...(tags !== undefined ? { tags } : {}),
     ...(notes !== undefined ? { notes } : {}),
     ...(bookmarks !== undefined ? { bookmarks } : {}),
+    ...(browserRuntime !== undefined ? { browserRuntime } : {}),
+    ...(totpSecret !== undefined ? { totpSecret } : {}),
+    ...(username !== undefined ? { username } : {}),
+    ...(password !== undefined ? { password } : {}),
+    ...(email !== undefined ? { email } : {}),
+    ...(emailPassword !== undefined ? { emailPassword } : {}),
+    ...(platform !== undefined ? { platform } : {}),
+    ...(accId !== undefined ? { accId } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     ...(proxy !== undefined ? { proxy } : {}),
     fingerprint: {
       os: parseOs(fpRaw.os),

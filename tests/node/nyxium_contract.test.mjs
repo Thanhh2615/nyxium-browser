@@ -125,6 +125,46 @@ test("Nyxium branding assets (squircle PNG suite, ICO, manifest, Win32 RC) are v
     const buf = fs.readFileSync(iconPath);
     assert.equal(buf.subarray(0, 4).toString("hex"), "89504e47", `Invalid PNG magic for nyxium_${size}.png`);
   }
+
+  const browserIcoPath = path.join(REPO_ROOT, "assets", "branding", "nyxium_browser.ico");
+  assert.equal(fs.existsSync(browserIcoPath), true, "Missing assets/branding/nyxium_browser.ico");
+  const browserIcoBytes = fs.readFileSync(browserIcoPath);
+  assert.equal(browserIcoBytes.subarray(0, 4).toString("hex"), "00000100", "Invalid browser ICO header magic");
+  assert.ok(browserIcoBytes.length > 1000, "Browser ICO payload unexpectedly small");
+  for (const size of [16, 24, 32, 48, 64, 128, 256, 512]) {
+    const bIconPath = path.join(REPO_ROOT, "assets", "branding", "browser_icons", `nyxium_browser_${size}.png`);
+    assert.equal(fs.existsSync(bIconPath), true, `Missing nyxium_browser_${size}.png`);
+    const buf = fs.readFileSync(bIconPath);
+    assert.equal(buf.subarray(0, 4).toString("hex"), "89504e47", `Invalid PNG magic for nyxium_browser_${size}.png`);
+  }
+
+  const rcText = fs.readFileSync(path.join(REPO_ROOT, "assets", "branding", "nyxium_app.rc"), "utf8");
+  assert.match(rcText, /IDI_NYXIUM_ICON\s+ICON\s+"nyxium_browser\.ico"/, "nyxium_app.rc must reference browser icon");
+
+  const workspaceSwift = fs.readFileSync(
+    path.join(REPO_ROOT, "ios", "NyxiumApp", "UI", "BrowserWorkspaceView.swift"),
+    "utf8"
+  );
+  assert.equal(workspaceSwift.includes("NyxiumFoxMarkShape"), false, "iOS workspace still references legacy fox mark");
+  assert.match(workspaceSwift, /Image\("NyxiumBrandMark"\)/, "iOS workspace must render NyxiumBrandMark");
+
+  const brandMarkDir = path.join(
+    REPO_ROOT,
+    "ios",
+    "NyxiumApp",
+    "Resources",
+    "Assets.xcassets",
+    "NyxiumBrandMark.imageset"
+  );
+  assert.equal(fs.existsSync(path.join(brandMarkDir, "Contents.json")), true, "Missing NyxiumBrandMark.imageset");
+  for (const fname of ["NyxiumBrandMark.png", "NyxiumBrandMark@2x.png", "NyxiumBrandMark@3x.png"]) {
+    const fpath = path.join(brandMarkDir, fname);
+    assert.equal(fs.existsSync(fpath), true, `Missing ${fname}`);
+    assert.equal(fs.readFileSync(fpath).subarray(0, 4).toString("hex"), "89504e47", `Invalid PNG magic for ${fname}`);
+  }
+
+  const readme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
+  assert.equal(readme.includes("cobalt-obsidian"), false, "README.md still uses outdated cobalt-obsidian icon description");
 });
 
 test("GitHub Actions workflows pin all external actions to immutable 40-char commit SHAs and declare contents:read", () => {

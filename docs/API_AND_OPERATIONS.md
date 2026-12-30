@@ -129,8 +129,8 @@ ctest --test-dir build-cmake --output-on-failure
 ## 4. Branding Assets & Desktop Runtime Packaging
 
 - **Icon Assets (`assets/branding/`):**
-  - `assets/branding/icons/nyxium_{16,24,32,48,64,128,256,512}.png`: 32-bit RGBA monochrome Fox Detective squircle icons (`~19.53%` corner radius, transparent outer corners `alpha == 0` over `#FFFFFF` badge backing for sharp legibility on dark and light taskbars).
-  - `assets/branding/nyxium.ico`: Multi-resolution Windows icon embedding `16, 24, 32, 48, 64, 128, 256` px frames (`00000100` ICO magic).
+  - `assets/branding/icons/nyxium_{16,24,32,48,64,128,256,512}.png` & `assets/branding/nyxium.ico`: Desktop Manager 32-bit RGBA monochrome emblem squircle icons (`~19.53%` corner radius, transparent outer corners `alpha == 0` over `#FFFFFF` badge backing) + multi-res ICO (`16`–`256` px).
+  - `assets/branding/browser_icons/nyxium_browser_{16,24,32,48,64,128,256,512}.png` & `assets/branding/nyxium_browser.ico`: Distinct browser executable icon suite (`nyxium.exe` `IDR_MAINFRAME` & homepage emblem) in Nyxium obsidian-violet & copper-amber palette on transparent canvas.
   - `assets/branding/BRANDING`: Key-value product metadata (`Nyxium Browser`, `nyxium.exe`, `Nyxium.Browser.Desktop`).
   - `assets/branding/nyxium_app.rc`: Win32 icon + `VS_VERSION_INFO` resource script ready for MSVC `rc.exe` linkage.
 
@@ -153,7 +153,19 @@ Start the authenticated local management console via `npm run ui` (binds strictl
   - `POST /api/profiles/:id/new-identity` decouples `fingerprintSeed` (`1..4294967295`) from immutable profile IDs: it stops any running browser session, deletes `userDataDir` storage first (preventing cookie-to-new-fingerprint linkage), allocates a collision-free uint32 seed, re-derives coherent hardware/screen/GPU/ClearType attributes, persists, and relaunches if previously open.
 - **Standalone Desktop Manager App (`desktop_manager/NyxiumManager.cs` & `scripts/build_desktop_manager.ps1`):** Compiles a single-instance Windows Edge WebView2 host (`NyxiumManager.exe`) that spawns/attaches to the local Control Center sidecar cleanly inside its own dedicated window chrome (zero browser tabs or address bar) and preserves active browser relays when closed while sessions are still running.
 - **Control Center Endpoints:**
-  - `GET /health` (unauthenticated localhost readiness + `runningCount` probe)
+  - `GET /health` (unauthenticated localhost readiness + `appVersion`, `activeEngineVersion`, `runningCount` probe)
+  - `GET /openapi.json`, `GET /api/local-api/openapi.json` (OpenAPI 3.1 spec synced with `docs/local-api.openapi.json`)
+  - `POST /mcp` (Streamable HTTP MCP server sharing `agent/nyxium-tools.mjs` manifest: `22` Nyxium + `31` Playwright tools) and stdio host `agent/nyxium-mcp.mjs`
+  - **AdsPower-Compatible Local API (`14` endpoints via `adspower_api.ts:isAdsPowerLocalApiPath`):** `/status`, `/api/v1/status`, `/api/v1/browser/{start,stop,active,cookies}`, `/api/v1/group/{list,create}`, `/api/v1/user/{list,create,update,delete}`, `/api/v2/browser-profile/{delete-cache,new-identity}` (optional scoped API key auth + Origin/CSRF enforcement)
   - `GET /api/status`, `GET /api/profiles`, `GET /api/profiles/generate-id`, `POST /api/profiles`, `PUT /api/profiles/:id`, `DELETE /api/profiles/:id`
-  - `POST /api/profiles/:id/adblock`, `POST /api/profiles/:id/isp-bypass`, `POST /api/profiles/:id/new-identity`, `POST /api/profiles/:id/launch`, `POST /api/profiles/:id/stop`, `POST /api/profiles/:id/attest`, `POST /api/profiles/:id/rotate`
-  - `POST /api/proxy/parse` (`protocol://user:pass@host:port` / `host:port:user:pass`) and `POST /api/proxy/check` (SSRF + live TCP latency verification)
+  - `POST /api/profiles/:id/adblock`, `POST /api/profiles/:id/isp-bypass`, `POST /api/profiles/:id/new-identity`, `POST /api/profiles/:id/launch`, `POST /api/profiles/:id/stop`, `POST /api/profiles/:id/attest`, `POST /api/profiles/:id/rotate`, `POST /api/profiles/:id/delete-cache`, `POST /api/profiles/:id/purge`
+  - **Parity Workspaces (`control_plane/src/ui/parity_routes.ts`):** Folders (`/api/folders*`), Extensions (`/api/extensions*` — Chromium `.zip`/`.crx`/Web Store + Firefox `.xpi`/AMO with single-pass `inspectFirefoxAddon` and synchronous `.xpi` `controlsProxy` detection), Scripts & Scheduler (`/api/scripts*`, `/api/schedules*` using `agent/script-runner.{mjs,py}`), Proxy Tools (`/api/proxy-tools*`), Import/Export/Cloakpit (`/api/import*`, `/api/export*`), Services & Runtime Store (`/api/services`, `/api/runtimes*`), Agent Secrets (`/api/agent/*`), Unified Updater (`/api/updates/*`), Browser Engine Manager (`/api/browser-engine/*`), Settings/API Keys/Team (`/api/settings*`, `/api/api-keys*`, `/api/team*`).
+
+### Release Packaging (`scripts/package_release.ps1`)
+Produces `SHA256SUMS.txt` alongside:
+- `NyxiumEngine-win-x64-v<version>.zip` (omit with `-SkipEngine`)
+- `Nyxium-ControlPlane-v<version>.zip` (bundles `control_plane/`, `agent/` including `nyxium-tools.mjs`, `nyxium-tools.d.mts`, `nyxium-mcp.mjs`, `script-runner.*`, `package.json`, `tsconfig.json`, `LICENSE`; omit with `-SkipControlPlane`)
+- `NyxiumManager-win-x64-v<version>.zip` (standalone Edge WebView2 host)
+- `Nyxium-Core-CPP-Windows-x64-v<version>.zip` (MSVC C++20 static library, test binary, and headers)
+
+`BrowserEngineService.isEngineAssetName()` explicitly excludes `controlplane`/`control-plane`, `manager`, `core`, `cpp`, and `sdk` archives so Control Plane/Manager/Core bundles are never selected as browser engines.

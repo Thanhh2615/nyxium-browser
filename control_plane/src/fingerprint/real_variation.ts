@@ -1,4 +1,4 @@
-import type { CpuArch, OsType, ScreenSpec, TextVariationBucket } from "../config/profile_schema";
+import type { CpuArch, OsType, ScreenSpec, TextVariationBucket } from "../config/fingerprint_types";
 
 export const CORE_COUNTS = [8, 8, 8, 12, 12, 12, 16, 16, 20, 24] as const;
 

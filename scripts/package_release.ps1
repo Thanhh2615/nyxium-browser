@@ -3,6 +3,7 @@ param(
   [string]$EngineSourceDir = "",
   [string]$OutDir = "",
   [switch]$SkipEngine,
+  [switch]$SkipControlPlane,
   [switch]$SkipBuildTests
 )
 
@@ -177,8 +178,27 @@ try {
   Write-Host "[package_release] Creating $ManagerZip..."
   New-ZipFromDirectory $ManagerStage $ManagerZip
 
-  # 3. Package NyxiumEngine-win-x64-v<version>.zip from EngineSourceDir when available
+  # 3. Package standalone Control Plane + Agent bundle (includes agent/nyxium-tools.mjs)
   $PackagedArtifacts = @($ManagerZip, $CoreZip)
+  if (-not $SkipControlPlane) {
+    $ControlPlaneStage = Join-Path $StageRoot "control_plane"
+    New-Item -ItemType Directory -Force -Path $ControlPlaneStage | Out-Null
+    Write-Host "[package_release] Staging Control Plane and agent/nyxium-tools.mjs..."
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "control_plane") -Destination (Join-Path $ControlPlaneStage "control_plane") -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "agent") -Destination (Join-Path $ControlPlaneStage "agent") -Recurse -Force
+    foreach ($cpFile in @("package.json", "tsconfig.json", "bun.lock", "bun.lockb", "LICENSE")) {
+      $cpSrc = Join-Path $RepoRoot $cpFile
+      if (Test-Path -LiteralPath $cpSrc) {
+        Copy-Item -LiteralPath $cpSrc -Destination (Join-Path $ControlPlaneStage $cpFile) -Force
+      }
+    }
+    $ControlPlaneZip = Join-Path $OutDir ("Nyxium-ControlPlane-v" + $Version + ".zip")
+    Write-Host "[package_release] Creating $ControlPlaneZip..."
+    New-ZipFromDirectory $ControlPlaneStage $ControlPlaneZip
+    $PackagedArtifacts = @($ControlPlaneZip) + $PackagedArtifacts
+  }
+
+  # 4. Package NyxiumEngine-win-x64-v<version>.zip from EngineSourceDir when available
   if (-not $SkipEngine) {
     $EngineExe = Join-Path $EngineSourceDir "nyxium.exe"
     if (-not (Test-Path $EngineExe)) {
@@ -191,6 +211,7 @@ try {
       "nyxium.exe",
       "chrome_proxy.exe",
       "nyxium.ico",
+      "nyxium_browser.ico",
       "nyxium_logo.png",
       "launch_nyxium.ps1",
       "welcome.html"
@@ -217,7 +238,7 @@ try {
     $PackagedArtifacts = @($EngineZip) + $PackagedArtifacts
   }
 
-  # 4. Generate SHA256SUMS.txt
+  # 5. Generate SHA256SUMS.txt
   $ChecksumsPath = Join-Path $OutDir "SHA256SUMS.txt"
   $Lines = foreach ($artifact in $PackagedArtifacts) {
     $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()

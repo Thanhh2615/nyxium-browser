@@ -122,7 +122,6 @@ function buildDnrRules(profile: NyxiumProfile): DnrRule[] {
 }
 
 function buildContentPrivacyScript(
-  profile: NyxiumProfile,
   userScripts: readonly UserScriptRecord[],
   zapperRules: readonly ZapperRuleRecord[]
 ): string {
@@ -146,16 +145,11 @@ ${s.code}
     })
     .join(",\n  ");
 
-  const cookieCssBlock = profile.policy.blockCookieBanners
-    ? `injectStyle("cookie-consent", ${JSON.stringify(COOKIE_BANNER_CSS)});`
-    : "// Cookie banner hiding disabled for this profile";
-
   return `(function() {
   "use strict";
-  function injectStyle(tag, cssText) {
+  function injectStyle(cssText) {
     try {
       var style = document.createElement("style");
-      style.setAttribute("data-nyxium", tag);
       style.textContent = cssText;
       var root = document.head || document.documentElement;
       if (root) {
@@ -187,8 +181,6 @@ ${s.code}
     }
   }
 
-  ${cookieCssBlock}
-
   var zapperRules = ${JSON.stringify(zapperData)};
   if (zapperRules.length > 0) {
     var curHost = (location && location.hostname) ? location.hostname : "";
@@ -199,7 +191,7 @@ ${s.code}
       }
     }
     if (activeSelectors.length > 0) {
-      injectStyle("zapper", activeSelectors.join("\\n"));
+      injectStyle(activeSelectors.join("\\n"));
     }
   }
 
@@ -219,16 +211,31 @@ ${s.code}
     }
   }
 
-  runMatchingScripts("document_start");
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", function() {
+  if (userScripts.length > 0) {
+    runMatchingScripts("document_start");
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", function() {
+        runMatchingScripts("document_idle");
+      }, { once: true });
+    } else {
       runMatchingScripts("document_idle");
-    }, { once: true });
-  } else {
-    runMatchingScripts("document_idle");
+    }
   }
 })();
 `;
+}
+
+export function profileNeedsPrivacyExtension(
+  profile: NyxiumProfile,
+  userScripts: readonly UserScriptRecord[],
+  zapperRules: readonly ZapperRuleRecord[]
+): boolean {
+  const pol = profile.policy;
+  if (pol.adBlockEnabled || pol.stripTrackingParams || pol.httpsOnlyMode || pol.blockCookieBanners) {
+    return true;
+  }
+  if (zapperRules.length > 0) return true;
+  return userScripts.some((s) => s.enabled);
 }
 
 export function buildProfilePrivacyExtension(
@@ -246,7 +253,39 @@ export function buildProfilePrivacyExtension(
 
   fs.mkdirSync(extDir, { recursive: true });
 
-  const manifest = {
+  const hasJsPayload = userScripts.some((s) => s.enabled) || zapperRules.length > 0;
+  const contentScripts: Array<{
+    matches: string[];
+    css?: string[];
+    js?: string[];
+    run_at: string;
+    all_frames: boolean;
+  }> = [];
+
+  const cookieCssPath = path.join(extDir, "cookie_banners.css");
+  if (profile.policy.blockCookieBanners) {
+    // MV3 content_scripts CSS injects via Blink's internal extension stylesheet (zero DOM <style> nodes).
+    fs.writeFileSync(cookieCssPath, `${COOKIE_BANNER_CSS}\n`, "utf8");
+    contentScripts.push({
+      matches: ["http://*/*", "https://*/*"],
+      css: ["cookie_banners.css"],
+      run_at: "document_start",
+      all_frames: true,
+    });
+  } else if (fs.existsSync(cookieCssPath)) {
+    fs.rmSync(cookieCssPath, { force: true });
+  }
+
+  if (hasJsPayload) {
+    contentScripts.push({
+      matches: ["http://*/*", "https://*/*"],
+      js: ["content_privacy.js"],
+      run_at: "document_start",
+      all_frames: true,
+    });
+  }
+
+  const manifest: Record<string, unknown> = {
     manifest_version: 3,
     name: "Nyxium Privacy Shield",
     version: "1.1.0",
@@ -261,18 +300,13 @@ export function buildProfilePrivacyExtension(
         },
       ],
     },
-    content_scripts: [
-      {
-        matches: ["http://*/*", "https://*/*"],
-        js: ["content_privacy.js"],
-        run_at: "document_start",
-        all_frames: true,
-      },
-    ],
   };
+  if (contentScripts.length > 0) {
+    manifest.content_scripts = contentScripts;
+  }
 
   const dnrRules = buildDnrRules(profile);
-  const contentScript = buildContentPrivacyScript(profile, userScripts, zapperRules);
+  const contentScript = buildContentPrivacyScript(userScripts, zapperRules);
 
   fs.writeFileSync(path.join(extDir, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
   fs.writeFileSync(path.join(extDir, "dnr_rules.json"), JSON.stringify(dnrRules, null, 2), "utf8");

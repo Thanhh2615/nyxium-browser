@@ -1,7 +1,11 @@
 import { assertSafeProfileId } from "../config/profile_id";
 import type { CdpSessionDriver } from "./cdp_transport";
-import type { NyxiumProcessOrchestrator } from "./process_orchestrator";
 import type { ProfileStore } from "./profile_store";
+
+export interface CookieOrchestratorLike {
+  getSession(profileId: string): unknown;
+  getCdpDriver(profileId: string): Promise<CdpSessionDriver>;
+}
 
 const MAX_COOKIES_BATCH = 10_000;
 
@@ -31,7 +35,7 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function normalizeSameSite(raw: unknown): "Strict" | "Lax" | "None" | undefined {
+export function normalizeSameSite(raw: unknown): "Strict" | "Lax" | "None" | undefined {
   if (typeof raw !== "string") return undefined;
   const low = raw.trim().toLowerCase();
   if (low === "strict") return "Strict";
@@ -279,7 +283,7 @@ export async function replayStagedCookies(
 
 export async function exportProfileCookies(
   store: ProfileStore,
-  orchestrator: NyxiumProcessOrchestrator,
+  orchestrator: CookieOrchestratorLike,
   profileId: string,
   format: "json" | "netscape" = "json"
 ): Promise<{
@@ -325,7 +329,7 @@ export async function exportProfileCookies(
 
 export async function importProfileCookies(
   store: ProfileStore,
-  orchestrator: NyxiumProcessOrchestrator,
+  orchestrator: CookieOrchestratorLike,
   profileId: string,
   rawData: string,
   format: "json" | "netscape" | "auto" = "auto"

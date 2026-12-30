@@ -459,6 +459,44 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
     const healthRes = await fetch(`${ui.url}/health`);
     expect(healthRes.status).toBe(200);
     expect(healthRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+    const htmlBody = await htmlRes.text();
+    const logoMatch = htmlBody.match(/src="(\/assets\/logo\.png\?v=[0-9a-f]{8})"/);
+    const icoMatch = htmlBody.match(/href="(\/favicon\.ico\?v=[0-9a-f]{8})"/);
+    expect(logoMatch).not.toBeNull();
+    expect(icoMatch).not.toBeNull();
+
+    const logoRes = await fetch(`${ui.url}${logoMatch?.[1] ?? "/assets/logo.png"}`);
+    expect(logoRes.status).toBe(200);
+    expect(logoRes.headers.get("cache-control")).toBe("no-cache");
+    const logoEtag = logoRes.headers.get("etag") ?? "";
+    expect(logoEtag).toMatch(/^"[0-9a-f]{8}"$/);
+    const logoBytes = new Uint8Array(await logoRes.arrayBuffer());
+    const expectedLogoBytes = fs.readFileSync(
+      path.resolve(import.meta.dir, "..", "..", "assets", "branding", "icons", "nyxium_256.png")
+    );
+    expect(Buffer.from(logoBytes).equals(expectedLogoBytes)).toBe(true);
+
+    const logo304 = await fetch(`${ui.url}${logoMatch?.[1] ?? "/assets/logo.png"}`, {
+      headers: { "If-None-Match": logoEtag },
+    });
+    expect(logo304.status).toBe(304);
+
+    const icoRes = await fetch(`${ui.url}${icoMatch?.[1] ?? "/favicon.ico"}`);
+    expect(icoRes.status).toBe(200);
+    expect(icoRes.headers.get("cache-control")).toBe("no-cache");
+    const icoEtag = icoRes.headers.get("etag") ?? "";
+    expect(icoEtag).toMatch(/^"[0-9a-f]{8}"$/);
+    const icoBytes = new Uint8Array(await icoRes.arrayBuffer());
+    const expectedIcoBytes = fs.readFileSync(
+      path.resolve(import.meta.dir, "..", "..", "assets", "branding", "nyxium.ico")
+    );
+    expect(Buffer.from(icoBytes).equals(expectedIcoBytes)).toBe(true);
+
+    const ico304 = await fetch(`${ui.url}${icoMatch?.[1] ?? "/favicon.ico"}`, {
+      headers: { "If-None-Match": icoEtag },
+    });
+    expect(ico304.status).toBe(304);
   });
 
   test("PUT /api/profiles/:id honors clearPassword when proxy is omitted and rejects empty proxy objects", async () => {
@@ -679,6 +717,45 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
     // 4. All inline <script> blocks compile cleanly under vm.Script
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "");
     expect(scripts.length).toBeGreaterThan(1);
+    for (const script of scripts) {
+      expect(() => new vm.Script(script)).not.toThrow();
+    }
+  });
+
+  test("dashboard styles eliminate left-pinned 900px workbench and fix all responsive breakpoints", () => {
+    const html = renderDashboardHtml("tok_ui_css_test_0123456789abcdef0123456789");
+    expect(html).not.toMatch(/\.wb-section\s*\{[^}]*max-width:\s*900px/);
+    expect(html).not.toMatch(/\.headactions\s*\{\s*max-width:\s*780px;\s*\}/);
+    expect(html).not.toContain(".sidebar:not(.user-expanded)");
+    expect(html).toContain(".wb-container");
+    expect(html).toContain(".wb-grid-2");
+    expect(html).toContain(".wb-subtabs");
+    expect(html).toContain(".roster-toolbar");
+    expect(html).toContain(".sidebar.auto-collapsed");
+    expect(html).toContain(".update-card");
+    expect(html).toContain(".nav-section-label");
+    expect(html).toMatch(/\.bulkbar\.open\s*\{[^}]*max-height:\s*160px/);
+  });
+
+  test("dashboard client script wires unified updater, engine removal, subtabs, mobile view, and responsive sidebar auto-collapse", () => {
+    const html = renderDashboardHtml("tok_ui_ctrl_test_0123456789abcdef0123456789");
+    for (const hook of [
+      "/api/updates/status",
+      "/api/updates/desktop/download",
+      "/api/updates/desktop/apply",
+      "/api/updates/desktop/git-pull",
+      "/api/browser-engine/installed/",
+      "restart-for-update",
+      'matchMedia("(max-width: 1099px)")',
+      "initSubtabs",
+      "view-mobile",
+      "view-updates",
+    ]) {
+      expect(html).toContain(hook);
+    }
+    expect(html).not.toContain('getElementById("roster-head-controls")');
+    expect(/\p{Extended_Pictographic}/u.test(html)).toBe(false);
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "");
     for (const script of scripts) {
       expect(() => new vm.Script(script)).not.toThrow();
     }

@@ -114,13 +114,21 @@ Compiled cleanly under TypeScript strict mode (`strict`, `noUncheckedIndexedAcce
   - `profile_store.ts`: SQLite WAL database (`PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`) with bounded pagination (`DEFAULT_PAGE_LIMIT = 20`, `MAX_PAGE_LIMIT = 50`) and transactional upsert + audit log inserts (`profile_events`).
   - `lifecycle_admission.ts`: Priority queue (`stop: 3`, `cleanup: 2`, `start/update/delete: 1`) requiring `concurrencyLimit >= 2` to guarantee 1 reserved emergency slot for `stop`/`cleanup` and enforcing single-flight execution per `profileId`.
   - `launcher.ts`: Fail-closed launch spec compiler validating profile coherence, `>=32`-char `ipcToken` (and matched `automationPort`/`automationToken`), mandatory loopback `proxyRelayUrl` (`127.0.0.1` / `[::1]`) whenever an upstream proxy is set, safe profile dir, and pruning process env strictly to the 13 variables in `HELPER_ENV_ALLOWLIST`.
-  - `cdp_client.ts` & `mcp_gateway.ts`: Constant-time SHA-256 `timingSafeEqual` bearer authentication, fail-closed `Origin` checks, `isolated_utility`-only execution enforcement, and 8 JSON-RPC MCP methods.
+  - `cdp_client.ts`, `mcp_gateway.ts`, `mcp_http.ts` & `agent/nyxium-tools.mjs`: Constant-time SHA-256 `timingSafeEqual` bearer authentication, fail-closed `Origin` checks, `isolated_utility`-only execution enforcement, 8 core JSON-RPC methods, and the 53-tool MCP server (`22` Nyxium + `31` Playwright) sharing the runtime-frozen `agent/nyxium-tools.mjs` manifest with stdio host `agent/nyxium-mcp.mjs`.
+  - `adspower_api.ts`, `local_api_key.ts`, `settings_store.ts`, `team_store.ts`: 14 AdsPower-compatible Local API endpoints using a single `isAdsPowerLocalApiPath` predicate, scoped API keys (`local-api` vs `mcp`), developer toggles, and cycle-safe RBAC folder inheritance (`folderGrantPermission`).
+  - `folders.ts`, `extensions.ts`, `extension_store.ts`, `scripts_runtime.ts`, `scheduler.ts`, `browser_runtimes.ts`, `app_updater.ts`, `import_export.ts`, `cookie_transfer.ts`, `proxy_tools.ts`, `agent_secrets.ts`, `secret_crypto.ts`, `dpapi.ts`, `services_directory.ts`, `totp.ts`, `unzip.ts`: Full workspace automation, multi-runtime installation (`nyxium`, `chromium-159`, `firefox-159`, `cloakbrowser`), single-pass Firefox `.xpi` inspection (`inspectFirefoxAddon` + `readZipEntrySync`), tolerant cookie import aligned with strict storage writes, and unified Desktop/Browser updates.
+  - **Module Dependency Discipline:** Pure type definitions live in `config/fingerprint_types.ts` and `cookie_transfer.ts` depends only on `CookieOrchestratorLike`, keeping `control_plane/src/` strictly acyclic (`0` import cycles).
 - **`verification/`**:
   - `parity_gates.ts`: Runs automated cross-layer verification Gates **P, A, B, C** validating invariants across both TypeScript and C++ source headers.
 
 ---
 
-## 4. Persistence Schema (`ProfileStore`)
+## 4. Persistence Schema (`ProfileStore` — `PRAGMA user_version = 5`)
+
+The SQLite database runs in `WAL` mode (`foreign_keys = ON`, `busy_timeout = 5000`) and migrates forward through `user_version = 5`:
+- **Core tables (v1):** `profiles` (extended with `trashed_at`, `version`, `folder_id` in v3/v4), `profile_events`.
+- **Operations tables (v2):** `proxy_pool` (created via shared `PROXY_POOL_TABLE_DDL` including `idx_proxy_pool_updated`, extended in v5 with `mark`, `change_ip_url`, `dismissed_country`, `last_detail_json`), `profile_templates`, `profile_cookies`, `profile_userscripts`, `zapper_rules`.
+- **Parity & RBAC tables (v4/v5):** `folders`, `registered_groups`, `settings`, `extensions`, `profile_extensions`, `agent_secrets`, `workspace_members`, `workspace_grants`, `api_keys`, `scripts`, `script_runs` (with `trigger_type`, `schedule_id`), `on_open_scripts`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS profiles (

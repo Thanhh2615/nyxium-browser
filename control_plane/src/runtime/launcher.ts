@@ -92,6 +92,7 @@ export interface LaunchSpecOptions {
   ipcToken: string;
   proxyRelayUrl?: string | undefined;
   extensionDir?: string | undefined;
+  extraExtensionDirs?: readonly string[] | undefined;
   cdpPort?: number | undefined;
   automationPort?: number | undefined;
   automationToken?: string | undefined;
@@ -252,34 +253,53 @@ export function buildNyxiumLaunchSpec(
       `--nyx-automation-token=${opts.automationToken}`
     );
   }
+  const protectedPortSet = new Set<number>();
   if (opts.closedLoopbackPorts && opts.closedLoopbackPorts.length > 0) {
     const validPorts = opts.closedLoopbackPorts
       .map((p) => Math.trunc(p))
       .filter((p) => Number.isInteger(p) && p > 0 && p <= 65535);
     if (validPorts.length > 0) {
       args.push(`--nyx-closed-loopback-ports=${validPorts.join(",")}`);
+      for (const p of validPorts) protectedPortSet.add(p);
     }
   }
-  if (opts.extensionDir !== undefined) {
-    const extRaw = opts.extensionDir.trim();
-    if (
-      extRaw.length === 0 ||
-      /[\x00-\x1f\x7f"]/.test(extRaw) ||
-      !path.isAbsolute(extRaw)
-    ) {
-      throw new Error(`Invalid extensionDir: ${opts.extensionDir}`);
+  protectedPortSet.add(opts.ipcPort);
+  if (opts.automationPort !== undefined) protectedPortSet.add(opts.automationPort);
+  if (opts.cdpPort !== undefined) protectedPortSet.add(opts.cdpPort);
+  if (opts.extensionDir !== undefined || (opts.extraExtensionDirs && opts.extraExtensionDirs.length > 0)) {
+    const extensionDirs: string[] = [];
+    if (opts.extensionDir !== undefined) {
+      const extRaw = opts.extensionDir.trim();
+      if (
+        extRaw.length === 0 ||
+        /[\x00-\x1f\x7f"]/.test(extRaw) ||
+        !path.isAbsolute(extRaw)
+      ) {
+        throw new Error(`Invalid extensionDir: ${opts.extensionDir}`);
+      }
+      const resolvedExt = path.resolve(extRaw);
+      const relExt = path.relative(userDataDir, resolvedExt);
+      if (
+        relExt.length === 0 ||
+        relExt === "." ||
+        relExt.startsWith("..") ||
+        path.isAbsolute(relExt)
+      ) {
+        throw new Error(`extensionDir must stay strictly inside userDataDir: ${resolvedExt}`);
+      }
+      extensionDirs.push(resolvedExt);
     }
-    const resolvedExt = path.resolve(extRaw);
-    const relExt = path.relative(userDataDir, resolvedExt);
-    if (
-      relExt.length === 0 ||
-      relExt === "." ||
-      relExt.startsWith("..") ||
-      path.isAbsolute(relExt)
-    ) {
-      throw new Error(`extensionDir must stay strictly inside userDataDir: ${resolvedExt}`);
+    for (const rawExtra of opts.extraExtensionDirs ?? []) {
+      const trimmed = rawExtra.trim();
+      if (trimmed.length === 0 || /[\x00-\x1f\x7f"]/.test(trimmed) || !path.isAbsolute(trimmed)) {
+        throw new Error(`Invalid extra extension directory: ${rawExtra}`);
+      }
+      const resolved = path.resolve(trimmed);
+      if (!extensionDirs.includes(resolved)) extensionDirs.push(resolved);
     }
-    args.push(`--load-extension=${resolvedExt}`);
+    if (extensionDirs.length > 0) {
+      args.push(`--load-extension=${extensionDirs.join(",")}`);
+    }
   }
   if (opts.cdpPort !== undefined) {
     if (!Number.isInteger(opts.cdpPort) || opts.cdpPort < 1 || opts.cdpPort > 65535) {
@@ -300,6 +320,10 @@ export function buildNyxiumLaunchSpec(
     `--chrome-popup-mode=${pol.popupMode}`,
     `--chrome-clipboard-mode=${pol.clipboardMode}`
   );
+  if (protectedPortSet.size > 0) {
+    const sortedProtected = Array.from(protectedPortSet).sort((a, b) => a - b);
+    args.push(`--chrome-port-protect=${sortedProtected.join(",")}`);
+  }
   if (pol.disableAiMode) args.push("--chrome-disable-ai-mode");
   if (pol.disableMachineId) args.push("--chrome-disable-machine-id");
   if (pol.maxCookieAgeDays !== undefined && pol.maxCookieAgeDays <= 400) {

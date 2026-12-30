@@ -17,16 +17,30 @@ import { IspBypassState, type IspBypassSnapshot } from "../network/isp_bypass";
 import { startProxyRelay, type ProxyRelayHandle } from "../network/proxy_relay";
 import type { SsrfValidationOptions } from "../network/ssrf_policy";
 import { validateSafeStartUrl } from "../network/url_sanitizer";
+import { detectEngineVersion } from "./browser_engine";
+import {
+  buildChromiumRuntimeExtraArgs,
+  copyFirefoxExtensionsToProfile,
+  findInstalledRuntimeDir,
+  getPinnedRuntimeBuild,
+  writeFirefoxUserPrefs,
+  type BrowserRuntimeId,
+} from "./browser_runtimes";
+import type { ExtensionStore } from "./extension_store";
 import {
   LoopbackCdpTransport,
   allocateLoopbackPort,
   type CdpSessionDriver,
 } from "./cdp_transport";
 import { replayStagedCookies } from "./cookie_transfer";
-import { buildNyxiumLaunchSpec } from "./launcher";
+import { patchNyxiumEngineRuntimeLeak } from "./engine_binary_patcher";
+import { buildHelperEnvironment, buildNyxiumLaunchSpec } from "./launcher";
 import { LifecycleAdmissionController } from "./lifecycle_admission";
-import { buildProfilePrivacyExtension } from "./privacy_extension_builder";
-import type { ProfileStore } from "./profile_store";
+import {
+  buildProfilePrivacyExtension,
+  profileNeedsPrivacyExtension,
+} from "./privacy_extension_builder";
+import type { ProfileStore, ProfileTrashMutation } from "./profile_store";
 import { writeProfileRuntimeConfig } from "./profile_runtime_config";
 import { TemplateAndScriptStore } from "./template_and_script_store";
 import {
@@ -72,6 +86,8 @@ export interface ProcessOrchestratorOptions {
   spawnBrowser?: BrowserSpawnerFn | undefined;
   cdpDriverFactory?: CdpDriverFactory | undefined;
   windowFitWatcherFactory?: WindowFitWatcherFactory | false | undefined;
+  extensionStore?: ExtensionStore | undefined;
+  runtimeStateDir?: string | undefined;
 }
 
 export interface ManagedSessionSnapshot {
@@ -85,6 +101,8 @@ export interface ManagedSessionSnapshot {
   userDataDir: string;
   adBlock: AdBlockSnapshot;
   ispBypass: IspBypassSnapshot;
+  engine?: BrowserRuntimeId | undefined;
+  wsUrl?: string | null | undefined;
 }
 
 interface InternalSession {
@@ -101,6 +119,8 @@ interface InternalSession {
   cdpDriver?: CdpSessionDriver | undefined;
   windowFit?: WindowFitWatcher | undefined;
   stopBrowser: () => Promise<void>;
+  engine: BrowserRuntimeId;
+  wsUrl: string | null;
 }
 
 export interface BrowserExecutableResolverOptions {
@@ -398,7 +418,10 @@ export class NyxiumProcessOrchestrator {
   private readonly spawnBrowser: BrowserSpawnerFn;
   private readonly cdpDriverFactory: CdpDriverFactory | undefined;
   private readonly windowFitWatcherFactory: WindowFitWatcherFactory | undefined;
+  private readonly extensionStore: ExtensionStore | undefined;
+  private readonly runtimeStateDir: string | undefined;
   private readonly sessions = new Map<string, InternalSession>();
+  private readonly verifiedEngineBinaries = new Set<string>();
 
   constructor(opts: ProcessOrchestratorOptions) {
     this.store = opts.store;
@@ -423,6 +446,8 @@ export class NyxiumProcessOrchestrator {
     this.dohFetchImpl = opts.dohFetchImpl;
     this.spawnBrowser = opts.spawnBrowser ?? defaultSpawnBrowser;
     this.cdpDriverFactory = opts.cdpDriverFactory;
+    this.extensionStore = opts.extensionStore;
+    this.runtimeStateDir = opts.runtimeStateDir;
     const defaultWindowFitEnabled = opts.spawnBrowser === undefined;
     this.windowFitWatcherFactory =
       opts.windowFitWatcherFactory === false
@@ -458,13 +483,129 @@ export class NyxiumProcessOrchestrator {
       userDataDir: s.userDataDir,
       adBlock: s.adBlock.getSnapshot(),
       ispBypass: s.ispBypass.getSnapshot(),
+      engine: s.engine,
+      wsUrl: s.wsUrl,
     };
+  }
+
+  private resolveRuntimeExecutable(
+    profile: NyxiumProfile,
+    runtimeId: BrowserRuntimeId
+  ): { executablePath: string; kind: "chromium" | "firefox"; version: string | null } {
+    if (runtimeId === "nyxium") {
+      return {
+        executablePath: this.configuredBrowserExecutablePath ?? resolveDefaultBrowserExecutablePath(),
+        kind: "chromium",
+        version: null,
+      };
+    }
+    const build = getPinnedRuntimeBuild(runtimeId);
+    if (!build) {
+      throw new Error(`Browser runtime "${runtimeId}" is not available on ${process.platform}/${process.arch}`);
+    }
+    const stateDir =
+      this.runtimeStateDir ??
+      (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Nyxium") : path.resolve(this.userDataRoot, ".."));
+    const installedDir = findInstalledRuntimeDir(stateDir, build);
+    if (!installedDir) {
+      throw new Error(`Browser runtime "${build.label}" is not installed. Open Services to download it first.`);
+    }
+    const executablePath = path.join(installedDir, build.executablePath);
+    if (!isExistingExecutableFile(executablePath, process.platform ?? "win32")) {
+      throw new Error(`Browser runtime executable is missing: ${executablePath}`);
+    }
+    return { executablePath, kind: build.kind, version: build.version };
+  }
+
+  getCdpEndpoint(profileId: string): string | null {
+    const session = this.sessions.get(profileId);
+    if (!session || session.cdpPort < 1) return null;
+    return session.wsUrl ?? `http://127.0.0.1:${session.cdpPort}`;
+  }
+
+  async bringToFront(profileId: string): Promise<{ profileId: string; broughtToFront: boolean }> {
+    const session = this.sessions.get(profileId);
+    if (!session) throw new Error(`Profile "${profileId}" is not running`);
+    if (session.cdpPort < 1) return { profileId, broughtToFront: false };
+    try {
+      const driver = await this.getCdpDriver(profileId);
+      await driver.sendCommand("Page.bringToFront", {}, "browser_privileged");
+      return { profileId, broughtToFront: true };
+    } catch {
+      return { profileId, broughtToFront: false };
+    }
+  }
+
+  async clearCache(profileId: string): Promise<{ profileId: string; cleared: boolean; bytesFreed: number; removed: string[] }> {
+    const session = this.sessions.get(profileId);
+    if (session && session.cdpPort > 0) {
+      try {
+        const driver = await this.getCdpDriver(profileId);
+        await driver.sendCommand("Network.clearBrowserCache", {}, "isolated_utility");
+      } catch {
+        // Best-effort live cache clear; disk cache is still handled when stopped.
+      }
+    }
+    const dir = resolveSafeProfileDir(this.userDataRoot, profileId);
+    const cacheNames = [
+      "Cache",
+      "Code Cache",
+      "GPUCache",
+      "DawnCache",
+      "DawnGraphiteCache",
+      "DawnWebGPUCache",
+      "GrShaderCache",
+      "ShaderCache",
+      "GraphiteDawnCache",
+      "Media Cache",
+      path.join("Service Worker", "CacheStorage"),
+    ];
+    let bytesFreed = 0;
+    const removed: string[] = [];
+    const measure = (target: string): number => {
+      try {
+        const stat = fs.statSync(target);
+        if (!stat.isDirectory()) return stat.size;
+        return fs.readdirSync(target).reduce((sum, entry) => sum + measure(path.join(target, entry)), 0);
+      } catch {
+        return 0;
+      }
+    };
+    for (const base of [dir, path.join(dir, "Default")]) {
+      for (const name of cacheNames) {
+        const target = path.join(base, name);
+        if (!fs.existsSync(target)) continue;
+        if (!session) {
+          bytesFreed += measure(target);
+          try {
+            fs.rmSync(target, { recursive: true, force: true });
+            removed.push(path.relative(dir, target));
+          } catch {
+            // Best-effort cache cleanup.
+          }
+        }
+      }
+    }
+    return { profileId, cleared: true, bytesFreed, removed };
+  }
+
+  removeUserDataDir(profileId: string): boolean {
+    if (this.sessions.has(profileId)) {
+      throw new Error(`Cannot remove data directory while profile "${profileId}" is running`);
+    }
+    const dir = resolveSafeProfileDir(this.userDataRoot, profileId);
+    if (!fs.existsSync(dir)) return false;
+    fs.rmSync(dir, { recursive: true, force: true });
+    return true;
   }
 
   async getCdpDriver(profileId: string): Promise<CdpSessionDriver> {
     const session = this.sessions.get(profileId);
     if (!session) {
       throw new Error(`Profile "${profileId}" is not running`);
+    }
+    if (session.cdpPort < 1) {
+      throw new Error(`Profile "${profileId}" uses ${session.engine} without a CDP endpoint`);
     }
     if (session.cdpDriver) {
       return session.cdpDriver;
@@ -545,48 +686,122 @@ export class NyxiumProcessOrchestrator {
 
       try {
         const userDataDir = resolveSafeProfileDir(this.userDataRoot, profile.id);
-        const userScripts = this.templateStore.listUserScripts(profileId, { limit: 50 }).items;
-        const zapperRules = this.templateStore.listZapperRules(profileId, { limit: 50 }).items;
-        const extensionDir = buildProfilePrivacyExtension(
-          userDataDir,
-          profile,
-          userScripts,
-          zapperRules
-        );
+        const runtimeId: BrowserRuntimeId = profile.browserRuntime ?? "nyxium";
+        const runtime = this.resolveRuntimeExecutable(profile, runtimeId);
+        const executablePath = runtime.executablePath;
+        const isFirefox = runtime.kind === "firefox";
+        const activeEngineVersion =
+          runtimeId === "nyxium"
+            ? detectEngineVersion(executablePath)
+            : (runtime.version ?? detectEngineVersion(executablePath));
+        const protectedPorts = [this.ipcPort, ...(relay ? [relay.port] : [])];
+        let cdpPort = 0;
+        let spec: { userDataDir: string; args: string[]; env: Record<string, string> };
+        let launchArgs: string[];
+        let effectiveStartUrl = safeStartUrl;
 
-        const cdpPort = await allocateLoopbackPort();
-        const spec = buildNyxiumLaunchSpec(profile, {
-          userDataRoot: this.userDataRoot,
-          ipcPort: this.ipcPort,
-          ipcToken: this.ipcToken,
-          ...(relay ? { proxyRelayUrl: relay.localProxyUrl } : {}),
-          extensionDir,
-          cdpPort,
-        });
+        if (runtimeId === "nyxium") {
+          const userScripts = this.templateStore.listUserScripts(profileId, { limit: 50 }).items;
+          const zapperRules = this.templateStore.listZapperRules(profileId, { limit: 50 }).items;
+          const extensionDir = profileNeedsPrivacyExtension(profile, userScripts, zapperRules)
+            ? buildProfilePrivacyExtension(userDataDir, profile, userScripts, zapperRules)
+            : undefined;
+          const extraExtensionDirs = this.extensionStore?.getLoadPathsForProfile(profileId, "chromium") ?? [];
+          cdpPort = await allocateLoopbackPort();
+          protectedPorts.unshift(cdpPort);
+          spec = buildNyxiumLaunchSpec(profile, {
+            userDataRoot: this.userDataRoot,
+            ipcPort: this.ipcPort,
+            ipcToken: this.ipcToken,
+            ...(relay ? { proxyRelayUrl: relay.localProxyUrl } : {}),
+            ...(extensionDir ? { extensionDir } : {}),
+            ...(extraExtensionDirs.length > 0 ? { extraExtensionDirs } : {}),
+            cdpPort,
+            closedLoopbackPorts: protectedPorts,
+          });
 
-        writeProfileRuntimeConfig(spec.userDataDir, profile);
+          if (
+            this.spawnBrowser === defaultSpawnBrowser &&
+            !this.verifiedEngineBinaries.has(executablePath)
+          ) {
+            this.verifiedEngineBinaries.add(executablePath);
+            try {
+              patchNyxiumEngineRuntimeLeak(executablePath);
+            } catch {
+              // Non-fatal: e.g. read-only install directory or already running binary.
+            }
+          }
 
-        const executablePath =
-          this.configuredBrowserExecutablePath ?? resolveDefaultBrowserExecutablePath();
-        const effectiveStartUrl =
-          trimmedStart.length > 0
-            ? safeStartUrl
-            : (buildWelcomeStartUrl(executablePath, profile, spec.args) ?? "chrome://newtab");
+          writeProfileRuntimeConfig(spec.userDataDir, profile, {
+            activeEngineVersion,
+            protectedPorts,
+          });
 
-        const launchArgs = [
-          ...spec.args,
-          "--new-window",
-          "--no-first-run",
-          "--no-default-browser-check",
-          effectiveStartUrl,
-        ];
+          effectiveStartUrl =
+            trimmedStart.length > 0
+              ? safeStartUrl
+              : (buildWelcomeStartUrl(executablePath, profile, spec.args) ?? "chrome://newtab");
+          launchArgs = [
+            ...spec.args,
+            "--new-window",
+            "--no-first-run",
+            "--no-default-browser-check",
+            effectiveStartUrl,
+          ];
+        } else if (isFirefox) {
+          fs.mkdirSync(userDataDir, { recursive: true });
+          const xpiPaths = this.extensionStore?.getLoadPathsForProfile(profileId, "firefox") ?? [];
+          writeFirefoxUserPrefs(userDataDir, profile, { proxyRelayUrl: relay?.localProxyUrl });
+          copyFirefoxExtensionsToProfile(userDataDir, xpiPaths);
+          const ffEnv = buildHelperEnvironment(process.env);
+          if (profile.fingerprint.timezoneId) {
+            ffEnv.TZ = profile.fingerprint.timezoneId;
+          }
+          spec = { userDataDir, args: [], env: ffEnv };
+          effectiveStartUrl = safeStartUrl === "chrome://newtab" ? "about:blank" : safeStartUrl;
+          launchArgs = [
+            "-profile",
+            userDataDir,
+            "-no-remote",
+            "-width",
+            String(profile.fingerprint.screen.width),
+            "-height",
+            String(profile.fingerprint.screen.height),
+            effectiveStartUrl,
+          ];
+        } else {
+          cdpPort = await allocateLoopbackPort();
+          protectedPorts.unshift(cdpPort);
+          fs.mkdirSync(userDataDir, { recursive: true });
+          const extDirs = this.extensionStore?.getLoadPathsForProfile(profileId, "chromium") ?? [];
+          const args = [
+            `--user-data-dir=${userDataDir}`,
+            `--remote-debugging-port=${cdpPort}`,
+            "--remote-debugging-address=127.0.0.1",
+            ...(relay
+              ? [`--proxy-server=${relay.localProxyUrl}`, "--proxy-bypass-list=127.0.0.1;localhost;[::1]"]
+              : []),
+            ...buildChromiumRuntimeExtraArgs(profile, runtimeId),
+            ...(extDirs.length > 0 ? [`--load-extension=${extDirs.join(",")}`] : []),
+          ];
+          spec = { userDataDir, args, env: buildHelperEnvironment(process.env) };
+          launchArgs = [
+            ...args,
+            "--new-window",
+            "--no-first-run",
+            "--no-default-browser-check",
+            effectiveStartUrl,
+          ];
+        }
 
         const child = await this.spawnBrowser(executablePath, launchArgs, spec.env);
         let windowFit: WindowFitWatcher | undefined;
-        try {
-          windowFit = this.windowFitWatcherFactory?.(profile, cdpPort) ?? undefined;
-        } catch {
-          windowFit = undefined;
+        if (!isFirefox && cdpPort > 0) {
+          try {
+            windowFit = this.windowFitWatcherFactory?.(profile, cdpPort) ?? undefined;
+          } catch {
+            windowFit = undefined;
+          }
         }
         const session: InternalSession = {
           profileId,
@@ -601,10 +816,12 @@ export class NyxiumProcessOrchestrator {
           relay,
           windowFit,
           stopBrowser: child.stop,
+          engine: runtimeId,
+          wsUrl: !isFirefox && cdpPort > 0 ? `http://127.0.0.1:${cdpPort}` : null,
         };
         this.sessions.set(profileId, session);
 
-        if (this.cdpDriverFactory) {
+        if (this.cdpDriverFactory && cdpPort > 0) {
           const driver = await this.cdpDriverFactory(profileId, cdpPort, this.ipcToken);
           session.cdpDriver = driver;
           await replayStagedCookies(this.store, profileId, driver).catch(() => undefined);
@@ -627,6 +844,20 @@ export class NyxiumProcessOrchestrator {
         if (relay) await relay.stop().catch(() => undefined);
         throw err;
       }
+    });
+  }
+
+  withActiveProfile<T>(profileId: string, work: () => Promise<T>): Promise<T | null> {
+    return this.admission.run(profileId, "update", async () => {
+      if (!this.store.getProfile(profileId)) return null;
+      return work();
+    });
+  }
+
+  async trashProfile(profileId: string, hasActiveWarmup: () => boolean): Promise<ProfileTrashMutation | "running"> {
+    return this.admission.run<ProfileTrashMutation | "running">(profileId, "delete", async () => {
+      if (this.sessions.has(profileId) || hasActiveWarmup()) return "running";
+      return this.store.trashProfile(profileId);
     });
   }
 

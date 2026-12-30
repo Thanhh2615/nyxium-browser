@@ -3,10 +3,11 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
-import { generateSafeProfileId } from "../config/profile_id";
+import { assertSafeProfileId, generateSafeProfileId } from "../config/profile_id";
 import {
   NYXIUM_ENGINE_VERSION,
   coerceFiniteNumber,
+  parseGroupName,
   parseProxyString,
   type AdBlockLevel,
   type DohMode,
@@ -37,17 +38,44 @@ import {
 } from "../runtime/cookie_transfer";
 import { buildMobileLinkStatus } from "../runtime/mobile_link";
 import {
+  AppUpdateService,
+  UpdateConflictError,
+  type DesktopUpdaterSpawner,
+} from "../runtime/app_updater";
+import {
   BrowserEngineService,
+  EngineConflictError,
   defaultEngineStateDir,
 } from "../runtime/browser_engine";
+import { type RuntimeDownloadProgress } from "../runtime/browser_runtimes";
+import {
+  buildLocalApiOpenApiDocument,
+  isAdsPowerLocalApiPath,
+} from "../runtime/adspower_api";
+import { AgentSecretStore } from "../runtime/agent_secrets";
 import { CookieWarmupRunner } from "../runtime/cookie_warmup";
+import { ExtensionStore } from "../runtime/extension_store";
+import { FolderStore } from "../runtime/folders";
+import { NyxiumMcpGateway } from "../runtime/mcp_gateway";
+import { McpHttpHandler } from "../runtime/mcp_http";
 import {
   NyxiumProcessOrchestrator,
   type BrowserSpawnerFn,
   type CdpDriverFactory,
 } from "../runtime/process_orchestrator";
-import { DEFAULT_PAGE_LIMIT, ProfileStore } from "../runtime/profile_store";
+import {
+  DEFAULT_PAGE_LIMIT,
+  MAX_PAGE_LIMIT,
+  MAX_UI_PAGE_LIMIT,
+  ProfileInTrashError,
+  ProfileStore,
+} from "../runtime/profile_store";
+import { ProxyToolsService } from "../runtime/proxy_tools";
+import { SchedulerService } from "../runtime/scheduler";
+import { ScriptService, type RunnerSpawner } from "../runtime/scripts_runtime";
+import { ApiKeyStore, SettingsStore, readStorageConfig } from "../runtime/settings_store";
 import { WindowSynchronizer, type SynchronizerAction } from "../runtime/synchronizer";
+import { TeamStore } from "../runtime/team_store";
 import {
   TemplateAndScriptStore,
   parseNoiseStrategy,
@@ -55,6 +83,11 @@ import {
   parsePartialPolicy,
 } from "../runtime/template_and_script_store";
 import { renderDashboardHtml } from "./dashboard_html";
+import {
+  handleParityApiRoute,
+  resolveRuntimeFilter,
+  tryHandleAdsPowerHttp,
+} from "./parity_routes";
 import {
   MAX_BULK_JSON_BODY_BYTES,
   MAX_SCRIPT_JSON_BODY_BYTES,
@@ -83,6 +116,7 @@ export interface UiServerOptions {
   engineStateDir?: string | undefined;
   engineFetchImpl?: typeof fetch | undefined;
   engineEnv?: NodeJS.ProcessEnv | undefined;
+  spawnDesktopUpdater?: DesktopUpdaterSpawner | undefined;
   mobileRepoUrl?: string | undefined;
   sessionToken?: string | undefined;
   repoRoot?: string | undefined;
@@ -92,6 +126,8 @@ export interface UiServerOptions {
   geoIpFetchImpl?: GeoIpFetchFn | undefined;
   spawnBrowser?: BrowserSpawnerFn | undefined;
   cdpDriverFactory?: CdpDriverFactory | undefined;
+  scriptRunnerSpawner?: RunnerSpawner | undefined;
+  disableSchedulerAutoStart?: boolean | undefined;
 }
 
 export interface UiServerHandle {
@@ -105,6 +141,18 @@ export interface UiServerHandle {
   synchronizer: WindowSynchronizer;
   orchestrator: NyxiumProcessOrchestrator;
   engineService: BrowserEngineService;
+  appUpdater: AppUpdateService;
+  folders: FolderStore;
+  extensions: ExtensionStore;
+  agentSecrets: AgentSecretStore;
+  proxyTools: ProxyToolsService;
+  settings: SettingsStore;
+  apiKeys: ApiKeyStore;
+  team: TeamStore;
+  scripts: ScriptService;
+  scheduler: SchedulerService;
+  mcpGateway: NyxiumMcpGateway;
+  mcpHttp: McpHttpHandler;
   stop: () => Promise<void>;
 }
 
@@ -114,8 +162,9 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     process.env.LOCALAPPDATA
       ? path.join(process.env.LOCALAPPDATA, "Nyxium")
       : path.join(repoRoot, "build", "nyxium_ui_data");
-  const dbPath = opts.dbPath ?? path.join(defaultDataRoot, "nyxium_profiles.sqlite");
-  const userDataRoot = opts.userDataRoot ?? path.join(defaultDataRoot, "Profiles");
+  const persistedStorage = !opts.dbPath && !opts.userDataRoot ? readStorageConfig(defaultDataRoot) : null;
+  const dbPath = opts.dbPath ?? persistedStorage?.dbPath ?? path.join(defaultDataRoot, "nyxium_profiles.sqlite");
+  const userDataRoot = opts.userDataRoot ?? persistedStorage?.profilesDir ?? path.join(defaultDataRoot, "Profiles");
   fs.mkdirSync(userDataRoot, { recursive: true });
 
   const sessionToken = opts.sessionToken ?? crypto.randomBytes(24).toString("hex");
@@ -130,10 +179,34 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
   });
   const templateStore = new TemplateAndScriptStore(store);
+  const runtimeStateDir = opts.engineStateDir ?? defaultEngineStateDir(repoRoot);
+  const dataRootForState = opts.dbPath ? path.dirname(opts.dbPath) : defaultDataRoot;
+  fs.mkdirSync(dataRootForState, { recursive: true });
+  const secretKeyPath = path.join(dataRootForState, "nyxium_secret.key");
+  const localApiKeyPath = path.join(dataRootForState, "local-api-key.json");
+  const extensionsRoot = path.join(dataRootForState, "Extensions");
+  const agentRuntimeFile = path.join(dataRootForState, "agent-runtime.json");
+
+  const folders = new FolderStore(store);
+  const extensions = new ExtensionStore(store, extensionsRoot);
+  const agentSecrets = new AgentSecretStore(store, secretKeyPath);
+  const apiKeys = new ApiKeyStore(store);
+  const settings = new SettingsStore(store, {
+    defaultDataRoot: dataRootForState,
+    secretKeyPath,
+    initialStorage: { dbPath, profilesDir: userDataRoot },
+  });
+  const team = new TeamStore(store);
+  const proxyTools = new ProxyToolsService(store, proxyPool, {
+    allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
+    dnsLookup: opts.dnsLookup,
+    geoIpFetchImpl: opts.geoIpFetchImpl,
+  });
+
   let orchestrator: NyxiumProcessOrchestrator | undefined;
   const engineService = new BrowserEngineService({
     repoRoot,
-    stateDir: opts.engineStateDir ?? defaultEngineStateDir(repoRoot),
+    stateDir: runtimeStateDir,
     explicitExecutablePath: opts.browserExecutablePath,
     env: opts.engineEnv,
     fetchImpl: opts.engineFetchImpl,
@@ -144,6 +217,8 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
   orchestrator = new NyxiumProcessOrchestrator({
     store,
     templateStore,
+    extensionStore: extensions,
+    runtimeStateDir,
     userDataRoot,
     browserExecutablePath: engineService.getActiveExecutablePath(),
     allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
@@ -155,6 +230,39 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
   const warmupRunner = new CookieWarmupRunner(store, orchestrator);
   const synchronizer = new WindowSynchronizer(orchestrator);
   const lanTransfer = new LanTransferServer();
+  const appUpdater = new AppUpdateService({
+    repoRoot,
+    stateDir: runtimeStateDir,
+    engineService,
+    env: opts.engineEnv,
+    fetchImpl: opts.engineFetchImpl,
+    getRunningProfilesCount: () => orchestrator?.listSessions().length ?? 0,
+    spawnUpdater: opts.spawnDesktopUpdater,
+  });
+  const scripts = new ScriptService({
+    store,
+    orchestrator,
+    agentSecrets,
+    runnerSpawner: opts.scriptRunnerSpawner,
+  });
+  const scheduler = new SchedulerService(store, scripts, {
+    autoStart: opts.disableSchedulerAutoStart ? false : true,
+  });
+  const agentServices = {
+    store,
+    orchestrator,
+    proxyTools,
+    scripts,
+    scheduler,
+    extensions,
+    runtimeStateDir,
+    getActiveNyxiumPath: () => engineService.getActiveExecutablePath(),
+    getActiveNyxiumVersion: () => engineService.getStatus().version,
+    allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
+  };
+  const mcpGateway = new NyxiumMcpGateway(store, sessionToken, [], agentServices);
+  const mcpHttp = new McpHttpHandler(agentServices, sessionToken, apiKeys);
+  const runtimeProgress = new Map<string, RuntimeDownloadProgress>();
 
   const listenHost = opts.host ?? "127.0.0.1";
   const requestedPort = opts.port ?? 43180;
@@ -168,6 +276,73 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     "inter-latin-ext.woff2",
     "inter-vietnamese.woff2",
   ]);
+
+  interface CachedBrandingAsset {
+    mtimeMs: number;
+    size: number;
+    bytes: Buffer;
+    version: string;
+    etag: string;
+  }
+  const logoCache: { current: CachedBrandingAsset | null } = { current: null };
+  const icoCache: { current: CachedBrandingAsset | null } = { current: null };
+
+  const readBrandingAsset = (
+    filePath: string,
+    cacheRef: { current: CachedBrandingAsset | null }
+  ): CachedBrandingAsset | null => {
+    if (!fs.existsSync(filePath)) {
+      cacheRef.current = null;
+      return null;
+    }
+    const stat = fs.statSync(filePath);
+    if (
+      cacheRef.current &&
+      cacheRef.current.mtimeMs === stat.mtimeMs &&
+      cacheRef.current.size === stat.size
+    ) {
+      return cacheRef.current;
+    }
+    const bytes = fs.readFileSync(filePath);
+    const version = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 8);
+    const entry: CachedBrandingAsset = {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      bytes,
+      version,
+      etag: `"${version}"`,
+    };
+    cacheRef.current = entry;
+    return entry;
+  };
+
+  const serveBrandingAsset = (
+    reqHeaders: http.IncomingHttpHeaders,
+    resObj: http.ServerResponse,
+    asset: CachedBrandingAsset | null,
+    contentType: string
+  ): void => {
+    if (!asset) {
+      resObj.writeHead(404);
+      resObj.end();
+      return;
+    }
+    const ifNoneMatch = reqHeaders["if-none-match"];
+    if (typeof ifNoneMatch === "string" && ifNoneMatch.trim() === asset.etag) {
+      resObj.writeHead(304, {
+        ETag: asset.etag,
+        "Cache-Control": "no-cache",
+      });
+      resObj.end();
+      return;
+    }
+    resObj.writeHead(200, {
+      "Content-Type": contentType,
+      ETag: asset.etag,
+      "Cache-Control": "no-cache",
+    });
+    resObj.end(asset.bytes);
+  };
 
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
@@ -183,6 +358,8 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     }
 
     if (method === "GET" && (reqPath === "/" || reqPath === "/index.html")) {
+      const logoAsset = readBrandingAsset(logoPath, logoCache);
+      const icoAsset = readBrandingAsset(icoPath, icoCache);
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -193,29 +370,22 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         "Content-Security-Policy":
           "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       });
-      res.end(renderDashboardHtml(sessionToken));
+      res.end(
+        renderDashboardHtml(sessionToken, {
+          logoVersion: logoAsset?.version,
+          icoVersion: icoAsset?.version,
+        })
+      );
       return;
     }
 
     if (method === "GET" && reqPath === "/assets/logo.png") {
-      if (fs.existsSync(logoPath)) {
-        res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=3600" });
-        res.end(fs.readFileSync(logoPath));
-      } else {
-        res.writeHead(404);
-        res.end();
-      }
+      serveBrandingAsset(req.headers, res, readBrandingAsset(logoPath, logoCache), "image/png");
       return;
     }
 
     if (method === "GET" && reqPath === "/favicon.ico") {
-      if (fs.existsSync(icoPath)) {
-        res.writeHead(200, { "Content-Type": "image/x-icon", "Cache-Control": "public, max-age=3600" });
-        res.end(fs.readFileSync(icoPath));
-      } else {
-        res.writeHead(404);
-        res.end();
-      }
+      serveBrandingAsset(req.headers, res, readBrandingAsset(icoPath, icoCache), "image/x-icon");
       return;
     }
 
@@ -240,9 +410,57 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     if (method === "GET" && reqPath === "/health") {
       sendJson(res, 200, {
         ok: true,
+        appVersion: appUpdater.getCurrentAppVersion(),
         engineVersion: NYXIUM_ENGINE_VERSION,
+        activeEngineVersion: engineService.getStatus().version,
         runningCount: orchestrator.listSessions().length,
       });
+      return;
+    }
+
+    if (method === "GET" && (reqPath === "/openapi.json" || reqPath === "/api/local-api/openapi.json")) {
+      sendJson(res, 200, buildLocalApiOpenApiDocument(`http://${listenHost}:${boundPort}`));
+      return;
+    }
+
+    if (reqPath === "/mcp") {
+      try {
+        if (!settings.getPublicSettings().developer.mcpEnabled) {
+          sendJson(res, 403, { jsonrpc: "2.0", id: null, error: { code: -32003, message: "MCP server is disabled in Settings > Developer" } });
+          return;
+        }
+        await mcpHttp.handleHttpRequest(req, res);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "MCP request failed";
+        const status = /too large/i.test(msg) ? 413 : 400;
+        sendJson(res, status, { jsonrpc: "2.0", id: null, error: { code: -32000, message: msg } });
+      }
+      return;
+    }
+
+    try {
+      if (isAdsPowerLocalApiPath(reqPath) && !settings.getPublicSettings().developer.localApiEnabled) {
+        sendJson(res, 403, { code: -1, msg: "Local API is disabled in Settings > Developer", data: {} });
+        return;
+      }
+      if (
+        await tryHandleAdsPowerHttp(req, res, rawUrl, `http://${listenHost}:${boundPort}`, {
+          store,
+          orchestrator,
+          allowPrivateProxyForTesting: opts.allowPrivateProxyForTesting,
+          localApiKeyPath,
+          apiKeyStore: apiKeys,
+          onProfileLaunched: (profileId) => {
+            void scripts.runOnOpen(profileId).catch(() => undefined);
+          },
+        })
+      ) {
+        return;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Local API request failed";
+      const status = /exceeds|too large/i.test(msg) ? 413 : 400;
+      sendJson(res, status, { code: -1, msg, data: {} });
       return;
     }
 
@@ -259,7 +477,13 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     }
 
     const providedTok = extractRequestToken(req);
-    if (!constantTimeTokenMatch(providedTok, sessionToken)) {
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const bearerTok = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+    const tokAuthorized =
+      constantTimeTokenMatch(providedTok, sessionToken) ||
+      (reqPath === "/api/agent/rpc" &&
+        (constantTimeTokenMatch(bearerTok, sessionToken) || Boolean(bearerTok && apiKeys.verify(bearerTok, "mcp"))));
+    if (!tokAuthorized) {
       sendJson(res, 401, { error: { code: "UNAUTHORIZED", message: "Missing or invalid X-Nyxium-Token" } });
       return;
     }
@@ -268,12 +492,46 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
       if (method === "GET" && reqPath === "/api/status") {
         const page = store.listProfiles({ limit: 50, offset: 0 });
         const sessions = orchestrator.listSessions();
+        const engineStat = engineService.getStatus();
         sendJson(res, 200, {
+          appVersion: appUpdater.getCurrentAppVersion(),
           engineVersion: NYXIUM_ENGINE_VERSION,
+          activeEngineVersion: engineStat.version,
+          activeEngineTag: engineStat.installedTag,
           totalProfiles: page.total,
           runningCount: sessions.length,
           sessions,
         });
+        return;
+      }
+
+      if (method === "GET" && reqPath === "/api/updates/status") {
+        const refreshFlag = parsedUrl.searchParams.get("refresh");
+        const refresh = refreshFlag === "1" || refreshFlag === "true";
+        sendJson(res, 200, await appUpdater.getStatus({ refresh }));
+        return;
+      }
+
+      if (method === "POST" && reqPath === "/api/updates/desktop/download") {
+        const progress = await appUpdater.startDesktopDownload();
+        sendJson(res, 202, progress);
+        return;
+      }
+
+      if (method === "POST" && reqPath === "/api/updates/desktop/apply") {
+        const b = asObj(await readJsonBody(req));
+        const force = b.force === true;
+        const result = await appUpdater.applyStagedDesktopUpdate({ force });
+        sendJson(res, 202, {
+          scheduled: result.scheduled,
+          targetExe: result.targetExe,
+          stagedTag: result.stagedTag,
+        });
+        return;
+      }
+
+      if (method === "POST" && reqPath === "/api/updates/desktop/git-pull") {
+        sendJson(res, 200, await appUpdater.syncGitWorkspace());
         return;
       }
 
@@ -293,6 +551,23 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
             error: {
               code: "ENGINE_RELEASE_UNAVAILABLE",
               message: err instanceof Error ? err.message : "Không thể kiểm tra bản phát hành trình duyệt",
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === "GET" && reqPath === "/api/browser-engine/releases") {
+        const refreshFlag = parsedUrl.searchParams.get("refresh");
+        const refresh = refreshFlag === "1" || refreshFlag === "true";
+        try {
+          const catalog = await engineService.getAvailableReleases({ refresh });
+          sendJson(res, 200, catalog);
+        } catch (err) {
+          sendJson(res, 502, {
+            error: {
+              code: "ENGINE_RELEASE_UNAVAILABLE",
+              message: err instanceof Error ? err.message : "Không thể tải danh sách bản build trình duyệt",
             },
           });
         }
@@ -319,9 +594,27 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
 
       if (method === "POST" && reqPath === "/api/browser-engine/download") {
         const b = asObj(await readJsonBody(req));
-        const rawUrl = typeof b.url === "string" ? b.url : undefined;
-        const progress = await engineService.startDownload(rawUrl !== undefined ? { url: rawUrl } : {});
+        const downloadReq: { url?: string; tag?: string; assetName?: string } = {};
+        if (typeof b.url === "string") downloadReq.url = b.url;
+        if (typeof b.tag === "string") downloadReq.tag = b.tag;
+        if (typeof b.assetName === "string") downloadReq.assetName = b.assetName;
+        const progress = await engineService.startDownload(downloadReq);
         sendJson(res, 202, progress);
+        return;
+      }
+
+      if (method === "DELETE" && reqPath.startsWith("/api/browser-engine/installed/")) {
+        const rawFolder = reqPath.slice("/api/browser-engine/installed/".length);
+        let decodedFolder = "";
+        try {
+          decodedFolder = decodeURIComponent(rawFolder);
+        } catch {
+          sendJson(res, 400, {
+            error: { code: "VALIDATION_ERROR", message: "Tên thư mục engine không hợp lệ" },
+          });
+          return;
+        }
+        sendJson(res, 200, engineService.removeInstalledEngine(decodedFolder));
         return;
       }
 
@@ -334,13 +627,23 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         return;
       }
 
+      if (method === "GET" && reqPath === "/api/profile-trash") {
+        const limit = parseBoundedQueryInt(parsedUrl.searchParams.get("limit"), "limit", DEFAULT_PAGE_LIMIT, 1, MAX_PAGE_LIMIT);
+        const offset = parseBoundedQueryInt(parsedUrl.searchParams.get("offset"), "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+        const page = store.listTrashedProfiles({ limit, offset });
+        sendJson(res, 200, { items: page.items, total: page.total, limit: page.appliedLimit, offset: page.offset });
+        return;
+      }
+
       if (method === "GET" && reqPath === "/api/profiles") {
+        const isUiPage = parsedUrl.searchParams.get("ui") === "1";
+        const maxLimit = isUiPage ? MAX_UI_PAGE_LIMIT : MAX_PAGE_LIMIT;
         const limit = parseBoundedQueryInt(
           parsedUrl.searchParams.get("limit"),
           "limit",
           DEFAULT_PAGE_LIMIT,
           1,
-          50
+          maxLimit
         );
         const offset = parseBoundedQueryInt(
           parsedUrl.searchParams.get("offset"),
@@ -349,7 +652,32 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           0,
           Number.MAX_SAFE_INTEGER
         );
-        const page = store.listProfiles({ limit, offset });
+        const folderIdParam = parsedUrl.searchParams.get("folderId")?.trim() || undefined;
+        const includeSubfolders = parsedUrl.searchParams.get("includeSubfolders") !== "0";
+        const scopedFolderIds =
+          folderIdParam && includeSubfolders
+            ? folders.scopeIds(folderIdParam)
+            : folderIdParam
+              ? [folderIdParam]
+              : undefined;
+        const folderIds =
+          folderIdParam !== undefined
+            ? (scopedFolderIds && scopedFolderIds.length > 0 ? scopedFolderIds : [folderIdParam])
+            : undefined;
+        const groupParam = parsedUrl.searchParams.get("group")?.trim() || undefined;
+        const tagParam = parsedUrl.searchParams.get("tag")?.trim() || undefined;
+        const queryParam = parsedUrl.searchParams.get("q")?.trim() || undefined;
+        const runtimeParam = resolveRuntimeFilter(parsedUrl.searchParams.get("browserRuntime"));
+        const page = store.listProfiles({
+          limit,
+          offset,
+          maxLimit,
+          ...(folderIds && folderIds.length > 0 ? { folderIds } : {}),
+          ...(groupParam ? { group: groupParam } : {}),
+          ...(tagParam ? { tag: tagParam } : {}),
+          ...(queryParam ? { query: queryParam } : {}),
+          ...(runtimeParam ? { browserRuntime: runtimeParam } : {}),
+        });
         sendJson(res, 200, {
           total: page.total,
           limit: page.appliedLimit,
@@ -798,6 +1126,52 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         }
       }
 
+      if (
+        await handleParityApiRoute(method, reqPath, parsedUrl, req, res, {
+          store,
+          orchestrator,
+          engineService,
+          folders,
+          extensions,
+          agentSecrets,
+          proxyTools,
+          settings,
+          apiKeys,
+          team,
+          scripts,
+          scheduler,
+          mcpGateway,
+          mcpHttp,
+          runtimeStateDir,
+          userDataRoot,
+          localApiKeyPath,
+          allowPrivateProxyForTesting: Boolean(opts.allowPrivateProxyForTesting),
+          runtimeProgress,
+          getServerBaseUrl: () => `http://${listenHost}:${boundPort}`,
+          sessionToken,
+          fetchImpl: opts.engineFetchImpl,
+        })
+      ) {
+        return;
+      }
+
+      if (method === "POST" && reqPath === "/api/profiles/bulk/group") {
+        const body = asObj(await readJsonBody(req));
+        if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > MAX_PAGE_LIMIT) {
+          throw new Error("Chọn từ 1 đến 50 hồ sơ để chuyển nhóm");
+        }
+        if (body.group !== null && typeof body.group !== "string") throw new Error("Tên nhóm không hợp lệ");
+        const ids = body.ids.map((id: unknown) => assertSafeProfileId(id));
+        if (new Set(ids.map((id) => id.toLowerCase())).size !== ids.length) throw new Error("Danh sách có ID trùng lặp");
+        const result = store.moveActiveProfilesToGroup(ids, parseGroupName(body.group));
+        if (result === null) {
+          sendJson(res, 404, { error: { code: "NOT_FOUND", message: "Có hồ sơ đã bị xóa hoặc không tồn tại; chưa thay đổi nhóm nào" } });
+        } else {
+          sendJson(res, 200, result);
+        }
+        return;
+      }
+
       if (reqPath.startsWith("/api/profiles/")) {
         const segs = reqPath.slice("/api/profiles/".length).split("/").filter(Boolean);
         let profileId = "";
@@ -813,6 +1187,21 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         }
         const action = segs[1] ?? "";
 
+        if (segs.length === 2 && method === "POST" && (action === "trash" || action === "restore")) {
+          const id = assertSafeProfileId(profileId);
+          const result = action === "trash"
+            ? await orchestrator.trashProfile(id, () => warmupRunner.getStatus(id).state === "running")
+            : store.restoreProfile(id);
+          if (result === "running") {
+            sendJson(res, 409, { error: { code: "PROFILE_RUNNING", message: "Hãy đóng hồ sơ trước khi chuyển vào Thùng rác" } });
+          } else if (result === "missing") {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: "Không tìm thấy hồ sơ" } });
+          } else {
+            sendJson(res, 200, { id, changed: result === "changed" });
+          }
+          return;
+        }
+
         if (segs.length === 1 && profileId) {
         const existing = store.getProfile(profileId);
         if (method === "PUT") {
@@ -821,13 +1210,27 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
             return;
           }
           const body = await readJsonBody(req);
+          const current = store.getProfile(profileId);
+          if (!current) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           const next = buildPresetOrMergedProfile(
             body,
-            existing,
+            current,
             Boolean(opts.allowPrivateProxyForTesting),
             store
           );
-          const saved = store.upsertProfile(next, "ui_update");
+          let saved: NyxiumProfile;
+          try {
+            saved = store.upsertProfile(next, "ui_update");
+          } catch (error) {
+            if (error instanceof ProfileInTrashError) {
+              sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+              return;
+            }
+            throw error;
+          }
           orchestrator.updateAdBlock(profileId, {
             enabled: saved.policy.adBlockEnabled,
             level: saved.policy.adBlockLevel,
@@ -865,6 +1268,10 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
 
         if (action === "adblock") {
           const b = asObj(await readJsonBody(req));
+          if (!store.getProfile(profileId)) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           const enabled = Boolean(b.enabled);
           const level: AdBlockLevel = b.level === "strict" ? "strict" : "standard";
           const customDomains = Array.isArray(b.customDomains)
@@ -887,10 +1294,15 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
 
         if (action === "isp-bypass") {
           const b = asObj(await readJsonBody(req));
+          const currentProfile = store.getProfile(profileId);
+          if (!currentProfile) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           const dohRaw =
             typeof b.dohMode === "string"
               ? b.dohMode.trim().toLowerCase()
-              : profile.policy.dohMode;
+              : currentProfile.policy.dohMode;
           let dohMode: DohMode;
           if (
             dohRaw === "off" ||
@@ -908,11 +1320,11 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           const tlsFragmentEnabled =
             b.tlsFragmentEnabled !== undefined
               ? Boolean(b.tlsFragmentEnabled)
-              : profile.policy.tlsFragmentEnabled;
+              : currentProfile.policy.tlsFragmentEnabled;
           const tlsFragmentSize =
             b.tlsFragmentSize !== undefined
               ? Math.trunc(coerceFiniteNumber(b.tlsFragmentSize, "tlsFragmentSize", 1, 64))
-              : profile.policy.tlsFragmentSize;
+              : currentProfile.policy.tlsFragmentSize;
 
           const result = orchestrator.updateIspBypass(profileId, {
             dohMode,
@@ -925,7 +1337,14 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         }
 
         if (action === "new-identity") {
-          const out = await orchestrator.newIdentity(profileId);
+          const out = await orchestrator.newIdentity(profileId).catch((error: unknown) => {
+            if (error instanceof Error && /not found/i.test(error.message) && !store.getProfile(profileId)) return null;
+            throw error;
+          });
+          if (out === null) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           sendJson(res, 200, {
             profile: serializeProfileView(out.profile, orchestrator),
             reopened: out.reopened,
@@ -937,7 +1356,15 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         if (action === "launch") {
           const b = asObj(await readJsonBody(req));
           const startUrl = typeof b.startUrl === "string" ? b.startUrl : undefined;
-          const snap = await orchestrator.launchProfile(profileId, startUrl);
+          const snap = await orchestrator.launchProfile(profileId, startUrl).catch((error: unknown) => {
+            if (error instanceof Error && /not found/i.test(error.message) && !store.getProfile(profileId)) return null;
+            throw error;
+          });
+          if (snap === null) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
+          void scripts.runOnOpen(profileId).catch(() => undefined);
           sendJson(res, 200, snap);
           return;
         }
@@ -977,7 +1404,14 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
             allowPrivateTargetForTesting: Boolean(opts.allowPrivateProxyForTesting),
             dnsLookup: opts.dnsLookup,
             geoIpFetchImpl: opts.geoIpFetchImpl,
+          }).catch((error: unknown) => {
+            if (error instanceof Error && /not found/i.test(error.message) && !store.getProfile(profileId)) return null;
+            throw error;
           });
+          if (out === null) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           sendJson(res, 200, {
             profile: serializeProfileView(out.profile, orchestrator),
             geo: out.geo,
@@ -991,11 +1425,16 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
             ? (await exportProfileCookies(store, orchestrator, profileId, "json").catch(() => null))?.cookies ??
               loadCookiesFromStore(store, profileId)
             : loadCookiesFromStore(store, profileId);
+          const packProfile = store.getProfile(profileId);
+          if (!packProfile) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           const scripts = templateStore.listUserScripts(profileId, { limit: 50 }).items;
           const zappers = templateStore.listZapperRules(profileId, { limit: 50 }).items;
-          const proxyWithoutPassword = profile.proxy
+          const proxyWithoutPassword = packProfile.proxy
             ? (() => {
-                const { password: _pw, ...rest } = profile.proxy;
+                const { password: _pw, ...rest } = packProfile.proxy;
                 return rest;
               })()
             : undefined;
@@ -1003,13 +1442,13 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
             version: 1,
             exportedAt: new Date().toISOString(),
             profile: {
-              ...profile,
+              ...packProfile,
               ...(proxyWithoutPassword !== undefined ? { proxy: proxyWithoutPassword } : {}),
             },
-            ...(profile.proxy?.password ? { proxyPassword: profile.proxy.password } : {}),
+            ...(packProfile.proxy?.password ? { proxyPassword: packProfile.proxy.password } : {}),
             ...(cookies.length > 0 ? { cookies } : {}),
-            ...(profile.bookmarks && profile.bookmarks.length > 0
-              ? { bookmarks: profile.bookmarks }
+            ...(packProfile.bookmarks && packProfile.bookmarks.length > 0
+              ? { bookmarks: packProfile.bookmarks }
               : {}),
             ...(scripts.length > 0
               ? {
@@ -1054,14 +1493,18 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           const ttlMs = parseOptionalCoercedNumber(b.ttlMs, "ttlMs", 1, Number.MAX_SAFE_INTEGER);
           const advertiseHost =
             typeof b.advertiseHost === "string" ? b.advertiseHost : undefined;
-          const ticket = await lanTransfer.createShare(
+          const ticket = await orchestrator.withActiveProfile(profileId, () => lanTransfer.createShare(
             Buffer.from(JSON.stringify(packPayload), "utf8"),
             {
               ttlMs,
               advertiseHost,
               ...(advertiseHost === "127.0.0.1" ? { bindHost: "127.0.0.1" } : {}),
             }
-          );
+          ));
+          if (ticket === null) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           sendJson(res, 200, ticket);
           return;
         }
@@ -1069,6 +1512,10 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
 
       if (profileId && action === "cookies") {
         if (segs.length === 2 && method === "GET") {
+          if (!store.getProfile(profileId)) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           const fmtParam = (parsedUrl.searchParams.get("format") ?? "json").trim().toLowerCase();
           const format: "json" | "netscape" = fmtParam === "netscape" ? "netscape" : "json";
           const out = await exportProfileCookies(store, orchestrator, profileId, format);
@@ -1077,6 +1524,10 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         }
         if (segs.length === 2 && method === "POST") {
           const b = asObj(await readJsonBody(req, MAX_BULK_JSON_BODY_BYTES));
+          if (!store.getProfile(profileId)) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           const data = typeof b.data === "string" ? b.data : JSON.stringify(b.cookies ?? []);
           const fmtRaw = typeof b.format === "string" ? b.format.trim().toLowerCase() : "auto";
           const format: "json" | "netscape" | "auto" =
@@ -1100,6 +1551,10 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         }
         if (segs.length === 3 && subAction === "start" && method === "POST") {
           const b = asObj(await readJsonBody(req));
+          if (!store.getProfile(profileId)) {
+            sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+            return;
+          }
           const urls = Array.isArray(b.urls)
             ? b.urls.filter((x): x is string => typeof x === "string")
             : undefined;
@@ -1176,6 +1631,10 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           }
           if (segs.length === 2 && method === "POST") {
             const b = asObj(await readJsonBody(req, MAX_SCRIPT_JSON_BODY_BYTES));
+            if (!store.getProfile(profileId)) {
+              sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+              return;
+            }
             const saved = templateStore.upsertUserScript(profileId, {
               ...(typeof b.id === "string" && b.id.trim().length > 0 ? { id: b.id.trim() } : {}),
               name: typeof b.name === "string" ? b.name : "",
@@ -1227,6 +1686,10 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           }
           if (segs.length === 2 && method === "POST") {
             const b = asObj(await readJsonBody(req));
+            if (!store.getProfile(profileId)) {
+              sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
+              return;
+            }
             const saved = templateStore.addZapperRule(profileId, {
               ...(typeof b.id === "string" && b.id.trim().length > 0 ? { id: b.id.trim() } : {}),
               hostPattern: typeof b.hostPattern === "string" ? b.hostPattern : "*",
@@ -1264,6 +1727,19 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
         );
         return;
       }
+      if (err instanceof ProfileInTrashError) {
+        sendJson(res, 409, { error: { code: "CONFLICT", message: err.message } });
+        return;
+      }
+      if (err instanceof UpdateConflictError || err instanceof EngineConflictError) {
+        sendJson(res, 409, {
+          error: {
+            code: "CONFLICT",
+            message: err.message,
+          },
+        });
+        return;
+      }
       sendJson(res, 400, {
         error: {
           code: "VALIDATION_ERROR",
@@ -1284,6 +1760,16 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
   }
   boundPort = addr.port;
 
+  try {
+    fs.writeFileSync(
+      agentRuntimeFile,
+      JSON.stringify({ port: boundPort, token: sessionToken, pid: process.pid }) + "\n",
+      { encoding: "utf8", mode: 0o600 }
+    );
+  } catch {
+    // Non-fatal in restricted sandboxes.
+  }
+
   return {
     port: boundPort,
     url: `http://${listenHost}:${boundPort}`,
@@ -1295,13 +1781,36 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     synchronizer,
     orchestrator,
     engineService,
+    appUpdater,
+    folders,
+    extensions,
+    agentSecrets,
+    proxyTools,
+    settings,
+    apiKeys,
+    team,
+    scripts,
+    scheduler,
+    mcpGateway,
+    mcpHttp,
     stop: async () => {
+      scheduler.stop();
+      await scripts.stopRun().catch(() => undefined);
+      await mcpHttp.close().catch(() => undefined);
       synchronizer.stop();
       warmupRunner.stopAll();
       await lanTransfer.stop();
       await orchestrator.stopAll();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       store.close();
+      try {
+        if (fs.existsSync(agentRuntimeFile)) {
+          const cur = JSON.parse(fs.readFileSync(agentRuntimeFile, "utf8")) as { port?: number };
+          if (cur.port === boundPort) fs.rmSync(agentRuntimeFile, { force: true });
+        }
+      } catch {
+        // ignore
+      }
     },
   };
 }
@@ -1309,7 +1818,7 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
 if (import.meta.main) {
   const portEnv = process.env.NYXIUM_UI_PORT ? Number(process.env.NYXIUM_UI_PORT) : 43180;
   const ui = await startNyxiumUiServer({ port: Number.isInteger(portEnv) ? portEnv : 43180 });
-  if (ui.store.listProfiles({ limit: 1 }).total === 0) {
+  if (!ui.store.hasStoredProfiles()) {
     ui.store.upsertProfile(
       createNyxiumProfilePreset({
         id: "nyx_default_us",
@@ -1340,4 +1849,28 @@ if (import.meta.main) {
     );
   }
   console.log(`Nyxium Control Center listening on ${ui.url}`);
+
+  // Auto-exit idle sidecar if the parent NyxiumManager.exe terminates abruptly (e.g. crash or rebuild),
+  // while preserving running browser sessions until they are closed.
+  const managerPidRaw = process.env.NYXIUM_MANAGER_PID ? Number(process.env.NYXIUM_MANAGER_PID) : 0;
+  if (Number.isInteger(managerPidRaw) && managerPidRaw > 0) {
+    let shuttingDown = false;
+    const parentWatch: ReturnType<typeof setInterval> = setInterval(() => {
+      if (shuttingDown) return;
+      try {
+        process.kill(managerPidRaw, 0);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === "EPERM") return;
+        if (ui.orchestrator.listSessions().length > 0) return;
+        shuttingDown = true;
+        clearInterval(parentWatch);
+        void ui.stop().finally(() => process.exit(0));
+      }
+    }, 2000);
+    const timerHandle: unknown = parentWatch;
+    if (typeof timerHandle === "object" && timerHandle !== null && "unref" in timerHandle && typeof (timerHandle as { unref?: unknown }).unref === "function") {
+      (timerHandle as { unref: () => void }).unref();
+    }
+  }
 }

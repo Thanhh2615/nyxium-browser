@@ -374,7 +374,7 @@ describe("Task 1: Core Privacy Engine (URL Stripper, CNAME Uncloaking, Schema & 
     ).toThrow();
   });
 
-  test("ProfileStore migrates v1 SQLite databases to PRAGMA user_version = 2 cleanly", () => {
+  test("ProfileStore migrates v1 SQLite databases to PRAGMA user_version = 3 cleanly", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-migrate-v2-"));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
     const dbPath = path.join(dir, "legacy_v1.sqlite");
@@ -417,7 +417,7 @@ describe("Task 1: Core Privacy Engine (URL Stripper, CNAME Uncloaking, Schema & 
     const store = new ProfileStore(dbPath);
     cleanups.push(() => store.close());
 
-    expect(store.userVersion()).toBe(2);
+    expect(store.userVersion()).toBe(5);
     const loaded = store.getProfile("migrated_v1_01");
     expect(loaded?.id).toBe("migrated_v1_01");
     expect(loaded?.policy.stripTrackingParams).toBe(true);

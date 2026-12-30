@@ -3,6 +3,7 @@ import vm from "node:vm";
 
 import { assertSafeProfileId, generateSafeProfileId, validateCustomNo } from "../config/profile_id";
 import {
+  parseNoiseStrategy as parseProfileNoiseStrategy,
   parseProfilePayload,
   type NoiseStrategy,
   type NyxiumProfile,
@@ -136,11 +137,10 @@ export function parseNoiseStrategy(raw: unknown): NoiseStrategy | undefined {
   if (typeof raw !== "string") {
     throw new Error("Invalid noiseStrategy: expected string");
   }
-  const low = raw.trim().toLowerCase();
-  if (low === "zero-pixel-noise" || low === "noise-pro" || low === "noise-brave") {
-    return low;
+  if (raw.trim().length === 0) {
+    throw new Error(`Unsupported noiseStrategy: ${raw}`);
   }
-  throw new Error(`Unsupported noiseStrategy: ${raw}`);
+  return parseProfileNoiseStrategy(raw);
 }
 
 /**

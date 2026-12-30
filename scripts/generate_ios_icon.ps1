@@ -83,3 +83,88 @@ try {
 } finally {
   $verify.Dispose()
 }
+
+# Generate transparent monochrome template brand mark for SwiftUI (.renderingMode(.template)).
+# Converts dark pig linework over the white squircle backing into RGB(0,0,0) + anti-aliased alpha.
+$BrandMarkDir = Join-Path $AssetsDir 'NyxiumBrandMark.imageset'
+New-Item -ItemType Directory -Force -Path $BrandMarkDir | Out-Null
+
+$BrandMarkContentsJson = @"
+{
+  "images" : [
+    {
+      "filename" : "NyxiumBrandMark.png",
+      "idiom" : "universal",
+      "scale" : "1x"
+    },
+    {
+      "filename" : "NyxiumBrandMark@2x.png",
+      "idiom" : "universal",
+      "scale" : "2x"
+    },
+    {
+      "filename" : "NyxiumBrandMark@3x.png",
+      "idiom" : "universal",
+      "scale" : "3x"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  },
+  "properties" : {
+    "template-rendering-intent" : "template"
+  }
+}
+"@
+[System.IO.File]::WriteAllText((Join-Path $BrandMarkDir 'Contents.json'), $BrandMarkContentsJson, $Utf8NoBom)
+
+$srcMark = $null
+$alphaMaster = $null
+try {
+  $srcMark = New-Object System.Drawing.Bitmap($SourceIcon)
+  $w = $srcMark.Width
+  $h = $srcMark.Height
+  $alphaMaster = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  for ($y = 0; $y -lt $h; $y++) {
+    for ($x = 0; $x -lt $w; $x++) {
+      $px = $srcMark.GetPixel($x, $y)
+      if ($px.A -lt 8) {
+        $alphaMaster.SetPixel($x, $y, [System.Drawing.Color]::FromArgb(0, 0, 0, 0))
+        continue
+      }
+      $lum = (0.299 * $px.R) + (0.587 * $px.G) + (0.114 * $px.B)
+      # Map white squircle backing (>= 240) to alpha 0, dark ink (<= 110) to full alpha.
+      $norm = [Math]::Min(1.0, [Math]::Max(0.0, (240.0 - $lum) / 130.0))
+      $outAlpha = [int][Math]::Round($norm * $px.A)
+      $alphaMaster.SetPixel($x, $y, [System.Drawing.Color]::FromArgb($outAlpha, 0, 0, 0))
+    }
+  }
+  $targets = @(
+    @{ Name = 'NyxiumBrandMark.png'; Size = 20 },
+    @{ Name = 'NyxiumBrandMark@2x.png'; Size = 40 },
+    @{ Name = 'NyxiumBrandMark@3x.png'; Size = 60 }
+  )
+  foreach ($target in $targets) {
+    $scaled = $null
+    $sg = $null
+    try {
+      $scaled = New-Object System.Drawing.Bitmap($target.Size, $target.Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+      $sg = [System.Drawing.Graphics]::FromImage($scaled)
+      $sg.Clear([System.Drawing.Color]::Transparent)
+      $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $sg.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+      $sg.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+      $sg.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+      $sg.DrawImage($alphaMaster, 0, 0, $target.Size, $target.Size)
+      $scaled.Save((Join-Path $BrandMarkDir $target.Name), [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+      if ($null -ne $sg) { $sg.Dispose() }
+      if ($null -ne $scaled) { $scaled.Dispose() }
+    }
+  }
+  Write-Host "[generate_ios_icon] Generated template brand mark imageset -> $BrandMarkDir"
+} finally {
+  if ($null -ne $alphaMaster) { $alphaMaster.Dispose() }
+  if ($null -ne $srcMark) { $srcMark.Dispose() }
+}

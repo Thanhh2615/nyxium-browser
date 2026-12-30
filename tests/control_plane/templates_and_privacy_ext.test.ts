@@ -169,12 +169,13 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
       manifest_version: number;
       permissions: string[];
       declarative_net_request: { rule_resources: Array<{ path: string }> };
-      content_scripts: Array<{ js: string[] }>;
+      content_scripts?: Array<{ js?: string[]; css?: string[] }>;
     };
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.permissions).toContain("declarativeNetRequest");
     expect(manifest.declarative_net_request.rule_resources[0]?.path).toBe("dnr_rules.json");
-    expect(manifest.content_scripts[0]?.js).toContain("content_privacy.js");
+    expect(manifest.content_scripts?.some((cs) => cs.css?.includes("cookie_banners.css"))).toBe(true);
+    expect(manifest.content_scripts?.some((cs) => cs.js?.includes("content_privacy.js"))).toBe(true);
 
     const dnr = JSON.parse(fs.readFileSync(path.join(extDir, "dnr_rules.json"), "utf8")) as Array<{
       id: number;
@@ -187,15 +188,19 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
     }
     expect(dnr[1]?.action.type).toBe("upgradeScheme");
 
+    const cookieCss = fs.readFileSync(path.join(extDir, "cookie_banners.css"), "utf8");
+    expect(cookieCss).toContain("#onetrust-banner-sdk");
+
     const contentJs = fs.readFileSync(path.join(extDir, "content_privacy.js"), "utf8");
     expect(() => new vm.Script(contentJs)).not.toThrow();
-    expect(contentJs).toContain("#onetrust-banner-sdk");
+    expect(contentJs).not.toContain("data-nyxium");
+    expect(contentJs).not.toContain("#onetrust-banner-sdk");
     expect(contentJs).toContain(".annoying-overlay");
     expect(contentJs).toContain("https://*.example.com/*");
     expect(contentJs).not.toContain("chrome.management");
     expect(contentJs).not.toContain("chrome.cookies");
 
-    // When both stripTrackingParams and httpsOnlyMode are false, dnr_rules.json must be []
+    // When both stripTrackingParams, httpsOnlyMode, and blockCookieBanners are false, no CSS/JS content scripts are registered
     const profileOff = createNyxiumProfilePreset({
       id: "prof_ext_02",
       name: "Ext Off",
@@ -209,8 +214,14 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
     const extDirOff = buildProfilePrivacyExtension(userDataDirOff, profileOff, [], []);
     const dnrOff = JSON.parse(fs.readFileSync(path.join(extDirOff, "dnr_rules.json"), "utf8"));
     expect(dnrOff).toEqual([]);
+    const manifestOff = JSON.parse(fs.readFileSync(path.join(extDirOff, "manifest.json"), "utf8")) as {
+      content_scripts?: unknown[];
+    };
+    expect(manifestOff.content_scripts).toBeUndefined();
+    expect(fs.existsSync(path.join(extDirOff, "cookie_banners.css"))).toBe(false);
     const contentJsOff = fs.readFileSync(path.join(extDirOff, "content_privacy.js"), "utf8");
     expect(contentJsOff).not.toContain("#onetrust-banner-sdk");
+    expect(contentJsOff).not.toContain("data-nyxium");
   });
 
   test("launcher emits --load-extension safely, orchestrator builds extension on launch, and server enforces route-scoped body limits + CRUD routes", async () => {

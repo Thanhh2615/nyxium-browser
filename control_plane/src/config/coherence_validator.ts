@@ -33,6 +33,16 @@ export function validateProfileCoherence(profile: NyxiumProfile): CoherenceRepor
   const uaMac = ua.includes("Macintosh");
   const uaLin = ua.includes("Linux");
 
+  const uaChromeMajor = ua.match(/\bChrome\/(\d+)\./)?.[1];
+  const engineMajor = profile.engineVersion.match(/^(\d+)\./)?.[1];
+  if (uaChromeMajor && engineMajor && uaChromeMajor !== engineMajor) {
+    findings.push({
+      code: "UA_ENGINE_VERSION_DRIFT",
+      severity: "warn",
+      message: `User-Agent Chrome/${uaChromeMajor} drifts from engineVersion ${profile.engineVersion}`,
+    });
+  }
+
   if (
     (fp.os === "windows" && (uaMac || uaLin || !uaWin)) ||
     (fp.os === "macos" && (uaWin || uaLin || !uaMac)) ||

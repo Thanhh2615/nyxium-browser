@@ -98,6 +98,7 @@ describe("Measured GPU anchors and runtime fingerprint enrichment", () => {
     expect(macFonts).toContain("SF Pro Text");
     expect(macFonts).toContain("Helvetica Neue");
     expect(macFonts).not.toContain("Segoe UI");
+    expect(macFonts).not.toContain("Arial Unicode MS");
     expect(macCfg["nyx_core.navigator.screen.avail_top"]).toBe("25");
     expect(macCfg["nyx_core.navigator.screen.avail_height"]).toBe(
       String(macProfile.fingerprint.screen.height - 89)
@@ -137,17 +138,29 @@ describe("Measured GPU anchors and runtime fingerprint enrichment", () => {
     expect(hostCfg["nyx_core.webgpu.features"]).toBeUndefined();
     expect(hostCfg["nyx_core.webgpu.vendor"]).toBeDefined();
 
-    for (const cfg of [intelCfg, macCfg, linuxCfg]) {
-      expect(cfg["nyx_core.value.battery.charging"]).toBe("false");
+    for (const cfg of [intelCfg, macCfg]) {
+      expect(cfg["nyx_core.value.battery.charging"]).toBe("0");
       expect(cfg["nyx_core.value.battery.charging_time"]).toBe("Infinity");
       expect(Number(cfg["nyx_core.value.battery.level"]) >= 0.3).toBe(true);
       expect(Number(cfg["nyx_core.value.battery.level"]) <= 1).toBe(true);
       expect(Number(cfg["nyx_core.value.battery.discharging_time"])).toBeGreaterThan(0);
+    }
+    // Discrete desktop GPU anchors (NVIDIA RTX) report AC desktop power rather than draining battery
+    expect(linuxCfg["nyx_core.value.battery.charging"]).toBe("1");
+    expect(linuxCfg["nyx_core.value.battery.level"]).toBe("1");
+    expect(linuxCfg["nyx_core.value.battery.charging_time"]).toBe("0");
+    expect(linuxCfg["nyx_core.value.battery.discharging_time"]).toBe("Infinity");
+
+    for (const cfg of [intelCfg, macCfg, linuxCfg]) {
       expect(cfg["nyx_core.network.effective_type"]).toBe("4g");
       expect(cfg["nyx_core.network.save_data"]).toBe("false");
       expect(Number(cfg["nyx_core.network.downlink"]) <= 10).toBe(true);
       expect(cfg["nyx_core.network.type"]).toBeUndefined();
       expect(cfg["nyx_core.network.downlinkmax"]).toBeUndefined();
+      expect(cfg["nyx_core.ssl.ja4_profile"]).toBe("chrome");
+      expect(cfg["nyx_core.h2.profile"]).toBe("chrome");
+      expect(cfg["nyx_core.registry.machine_id"]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(cfg["nyx_core.registry.mac_address"]).toMatch(/^[0-9a-f][26ae](:[0-9a-f]{2}){5}$/);
     }
   });
 

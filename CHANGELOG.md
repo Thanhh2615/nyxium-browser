@@ -2,6 +2,34 @@
 
 All notable changes to **Nyxium Antidetect Browser** are documented in this file.
 
+## [1.1.3] - 2026-12-30
+
+### Added
+- **Full Desktop & Automation Parity (`control_plane/src/runtime/`, `agent/`):**
+  - **MCP Server (`53` tools — `22` Nyxium + `31` Playwright):** Added Streamable HTTP endpoint (`POST /mcp`) in `mcp_http.ts` and stdio MCP host `agent/nyxium-mcp.mjs`, backed by a single shared immutable tool manifest (`agent/nyxium-tools.mjs` + `agent/nyxium-tools.d.mts`).
+  - **AdsPower-Compatible Local API (`14` endpoints + OpenAPI 3.1):** Added `adspower_api.ts`, `/openapi.json`, and synced `docs/local-api.openapi.json` covering `/status`, `/api/v1/status`, `/api/v1/browser/{start,stop,active,cookies}`, `/api/v1/group/{list,create}`, `/api/v1/user/{list,create,update,delete}`, and `/api/v2/browser-profile/{delete-cache,new-identity}` with optional scoped API keys and CSRF/Origin guards.
+  - **Multi-Runtime Store (`browser_runtimes.ts`):** Added SHA-256-verified management for `nyxium` (154), `chromium-159`, `firefox-159` (Camoufox with `user.js` + `.xpi` sync), and `cloakbrowser`.
+  - **Workspace & Operations Suite:** Added nested `FolderStore`, `ExtensionStore` (Chromium `.zip`/`.crx`/Web Store + signed Firefox `.xpi`/AMO), `ScriptService` & `SchedulerService` (`agent/script-runner.mjs` & `.py`), `ProxyToolsService`, `Import/Export` (JSON/CSV/Netscape/Cloakpit), `SettingsStore` / `ApiKeyStore` / `TeamStore` (RBAC + folder inheritance without upward escalation), `AppUpdateService` (unified Desktop & Browser updater), and `AgentSecretStore` (`secret_crypto.ts` / `dpapi.ts`).
+  - **Standalone Control Plane Release Bundle (`scripts/package_release.ps1`):** Now packages `Nyxium-ControlPlane-v<version>.zip` including `control_plane/` and `agent/` (`nyxium-tools.mjs`, `nyxium-mcp.mjs`, `script-runner.*`), with `-SkipControlPlane` flag and `isEngineAssetName()` exclusion for `controlplane`/`control-plane`.
+- **Dual Branding Icon Suite & PE Stamping:** Added centered squircle Desktop emblem (`assets/branding/icons/`) and obsidian-violet/copper-amber Browser emblem (`assets/branding/browser_icons/`, `nyxium_browser.ico`) plus `scripts/stamp_exe_icon.ps1` stamping icons into both executable (`IDR_MAINFRAME`) and `chrome.dll` (`#101`), mirrored on iOS (`NyxiumBrandMark`).
+
+### Changed
+- **OLED Control Center UI/UX Overhaul & i18n:** Refreshed dark/light OLED surface hierarchy, positive (non-inverted) logo treatment, unified Settings `"Tất cả"` tab, Scripts split IDE, custom Vietnamese file picker, unslopped `welcome.html`, 5-language `dashboard_i18n.ts`, and `/*__NYXIUM_PARITY_INIT__*/` explicit script injection marker with replacer-function hardening.
+- **Behavior-Preserving Architecture Refactor (0 Module Cycles):**
+  - Broke both circular imports via `control_plane/src/config/fingerprint_types.ts` and `CookieOrchestratorLike` in `cookie_transfer.ts` (73 TS files, 0 cycles).
+  - Centralized `isAdsPowerLocalApiPath` in `adspower_api.ts`, unified `NYXIUM_MCP_TOOLS` in `agent/nyxium-tools.mjs`, reused `folderGrantPermission`, `parseNoiseStrategy`, `cookie_transfer.ts` helpers, `extensionControlsProxySync`, `removeExtensionFiles`, and `browser_engine.ts` utilities (`cleanPath`, `randomSuffix`, `safeFileSegment`).
+  - Pruned dead exports, minimized internal module exports, removed redundant synchronous `await`s, and extracted shared `PROXY_POOL_TABLE_DDL` (including `idx_proxy_pool_updated` index).
+- **SQLite Schema v5 (`profile_store.ts`):** Added `trashed_at`, `folder_id`, `version`, `folders`, `registered_groups`, `settings`, `extensions`, `profile_extensions`, `agent_secrets`, `workspace_members`, `workspace_grants`, `api_keys`, `scripts`, `script_runs`, `on_open_scripts`, and extended `proxy_pool` columns (`mark`, `change_ip_url`, `dismissed_country`, `last_detail_json`).
+
+### Fixed
+- **Security & Review Hardening:** Stripped credentials in MCP `redactProfileForMcp`, required `trashed_at IS NOT NULL` on purge, blocked UNC paths and Win32 case-insensitive nested directory collisions in `migrateStorage` and `importCloakpit`, removed hardcoded private proxy bypass during import, sanitized Firefox `user.js` preferences with `JSON.stringify`, protected built-in scripts from overwrite, capped MCP HTTP sessions/body sizes, enforced zip-bomb decompression limits in `unzip.ts`, prevented `GITHUB_TOKEN` leakage to non-GitHub hosts, preserved parent-PID sidecar shutdown safety when zero profiles are running, and fixed signed `LParam` coordinate decoding in `NyxiumManager.cs`.
+- **Firefox `.xpi` & Cookie Import Consistency:**
+  - Switched `extensionControlsProxySync` to read `.xpi` `manifest.json` synchronously via `readZipEntrySync` so `controlsProxy` matches between install and subsequent `get()`/`list()` calls.
+  - Added single-pass `inspectFirefoxAddon()` in `extensions.ts` reused by `installArchive()` and `installFirefoxAddon()`, normalizing and capping `version` to 32 characters (omitting blank versions).
+  - Fixed `removeExtensionFiles()` to handle valid Firefox add-on IDs containing `".."` safely while still rejecting traversal outside the extension root via `path.relative()`.
+  - Aligned `import_export.ts` tolerant cookie parsing (`trim`, control-char skipping, integer-second `expires >= 1`) with strict `saveCookiesToStore` persistence.
+- **Hardening Follow-ups:** Preserved legacy `parseNoiseStrategy` error messages for non-string and whitespace-only inputs in `template_and_script_store.ts`, switched `dashboard_html.ts` parity marker splicing to a replacer function, included `idx_proxy_pool_updated` in v5 `PROXY_POOL_TABLE_DDL` fallback creation, and enforced runtime immutability on `FILTERED_PLAYWRIGHT_TOOLS` and `PLAYWRIGHT_CAPABILITIES` in `agent/nyxium-tools.mjs`.
+
 ## [1.1.2] - 2026-12-29
 
 ### Fixed

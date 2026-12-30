@@ -19,7 +19,6 @@ const MACOS_FONT_FAMILIES: readonly string[] = [
   "Arial Black",
   "Arial Narrow",
   "Arial Rounded MT Bold",
-  "Arial Unicode MS",
   "Athelas",
   "Avenir",
   "Avenir Next",

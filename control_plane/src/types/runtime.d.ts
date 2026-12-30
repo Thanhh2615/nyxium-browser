@@ -19,12 +19,36 @@ interface ImportMeta {
 
 declare const process: {
   readonly env: NodeJS.ProcessEnv;
+  readonly argv: readonly string[];
   readonly platform?: string | undefined;
+  readonly arch?: string | undefined;
+  readonly execPath: string;
+  readonly pid: number;
+  readonly versions: Record<string, string | undefined>;
+  cwd(): string;
+  exit(code?: number): never;
   kill(pid: number, signal?: string | number): boolean;
 };
 
 declare const Bun: {
   sleep(ms: number): Promise<void>;
+  write(dest: string, input: string | Uint8Array | ArrayBuffer | Blob | Response): Promise<number>;
+  spawn(
+    cmd: readonly string[],
+    opts?: {
+      stdin?: Blob | Uint8Array | "ignore" | "pipe" | "inherit" | undefined;
+      stdout?: "ignore" | "pipe" | "inherit" | undefined;
+      stderr?: "ignore" | "pipe" | "inherit" | undefined;
+      env?: Record<string, string | undefined> | undefined;
+      cwd?: string | undefined;
+    }
+  ): {
+    readonly pid: number;
+    readonly stdout: ReadableStream<Uint8Array>;
+    readonly stderr: ReadableStream<Uint8Array>;
+    readonly exited: Promise<number>;
+    kill(signal?: string | number): void;
+  };
 };
 
 declare class Buffer extends Uint8Array {
@@ -36,7 +60,11 @@ declare class Buffer extends Uint8Array {
   static byteLength(value: string, encoding?: string): number;
   toString(encoding?: string): string;
   writeUInt16BE(value: number, offset?: number): number;
+  writeUInt16LE(value: number, offset?: number): number;
   writeUInt32BE(value: number, offset?: number): number;
+  writeUInt32LE(value: number, offset?: number): number;
+  writeBigUInt64BE(value: bigint, offset?: number): number;
+  copy(target: Uint8Array, targetStart?: number, sourceStart?: number, sourceEnd?: number): number;
   readUInt16BE(offset?: number): number;
   readUInt32BE(offset?: number): number;
   writeUInt8(value: number, offset?: number): number;
@@ -46,12 +74,28 @@ declare class Buffer extends Uint8Array {
 }
 
 declare module "node:path" {
+  export const sep: string;
+  export const delimiter: string;
+  export function resolve(...paths: string[]): string;
+  export function join(...paths: string[]): string;
+  export function dirname(p: string): string;
+  export function basename(p: string, suffix?: string): string;
+  export function relative(from: string, to: string): string;
+  export function isAbsolute(p: string): boolean;
+  export function normalize(p: string): string;
+  export const win32: {
+    join(...paths: string[]): string;
+  };
   const path: {
+    readonly sep: string;
+    readonly delimiter: string;
     resolve(...paths: string[]): string;
     join(...paths: string[]): string;
     dirname(p: string): string;
+    basename(p: string, suffix?: string): string;
     relative(from: string, to: string): string;
     isAbsolute(p: string): boolean;
+    normalize(p: string): string;
     win32: {
       join(...paths: string[]): string;
     };
@@ -65,23 +109,57 @@ declare module "node:fs" {
     isFile(): boolean;
     isDirectory(): boolean;
   }
+  export interface ReadStream {
+    on(event: "data", listener: (chunk: Buffer) => void): this;
+    on(event: "error", listener: (err: Error) => void): this;
+    on(event: "end", listener: () => void): this;
+  }
+  export interface WriteFileOptions {
+    encoding?: string | undefined;
+    mode?: number | undefined;
+  }
+  export function existsSync(p: string): boolean;
+  export function statSync(p: string): { isFile(): boolean; isDirectory(): boolean; mtimeMs: number; size: number };
+  export function accessSync(p: string, mode?: number): void;
+  export function mkdirSync(p: string, opts?: { recursive?: boolean }): string | undefined;
+  export function mkdtempSync(prefix: string): string;
+  export function rmSync(p: string, opts?: { recursive?: boolean; force?: boolean }): void;
+  export function renameSync(oldPath: string, newPath: string): void;
+  export function chmodSync(p: string, mode: number): void;
+  export function copyFileSync(src: string, dest: string): void;
+  export function cpSync(src: string, dest: string, opts?: { recursive?: boolean; force?: boolean; errorOnExist?: boolean }): void;
+  export function readdirSync(p: string, opts: { withFileTypes: true }): Dirent[];
+  export function readdirSync(p: string): string[];
+  export function openSync(p: string, flags: string): number;
+  export function readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number | null): number;
+  export function writeSync(fd: number, data: Uint8Array): number;
+  export function writeSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number | null): number;
+  export function fsyncSync(fd: number): void;
+  export function closeSync(fd: number): void;
+  export function readFileSync(p: string, encoding: "utf8"): string;
+  export function readFileSync(p: string): Buffer;
+  export function writeFileSync(p: string, data: string | Uint8Array, options?: string | WriteFileOptions): void;
+  export function createReadStream(p: string): ReadStream;
   const fs: {
-    existsSync(p: string): boolean;
-    statSync(p: string): { isFile(): boolean; isDirectory(): boolean; mtimeMs: number; size: number };
-    accessSync(p: string, mode?: number): void;
-    mkdirSync(p: string, opts?: { recursive?: boolean }): string | undefined;
-    mkdtempSync(prefix: string): string;
-    rmSync(p: string, opts?: { recursive?: boolean; force?: boolean }): void;
-    renameSync(oldPath: string, newPath: string): void;
-    statSync(p: string): { isFile(): boolean; isDirectory(): boolean; mtimeMs: number; size: number };
-    readdirSync(p: string, opts: { withFileTypes: true }): Dirent[];
-    readdirSync(p: string): string[];
-    openSync(p: string, flags: string): number;
-    writeSync(fd: number, data: Uint8Array): number;
-    closeSync(fd: number): void;
-    readFileSync(p: string, encoding: "utf8"): string;
-    readFileSync(p: string): Buffer;
-    writeFileSync(p: string, data: string | Uint8Array, encoding?: string): void;
+    existsSync: typeof existsSync;
+    statSync: typeof statSync;
+    accessSync: typeof accessSync;
+    mkdirSync: typeof mkdirSync;
+    mkdtempSync: typeof mkdtempSync;
+    rmSync: typeof rmSync;
+    renameSync: typeof renameSync;
+    chmodSync: typeof chmodSync;
+    copyFileSync: typeof copyFileSync;
+    cpSync: typeof cpSync;
+    readdirSync: typeof readdirSync;
+    openSync: typeof openSync;
+    readSync: typeof readSync;
+    writeSync: typeof writeSync;
+    fsyncSync: typeof fsyncSync;
+    closeSync: typeof closeSync;
+    readFileSync: typeof readFileSync;
+    writeFileSync: typeof writeFileSync;
+    createReadStream: typeof createReadStream;
   };
   export default fs;
 }
@@ -103,8 +181,18 @@ declare module "node:crypto" {
     digest(): Buffer;
     digest(encoding: "hex" | "base64" | "base64url"): string;
   }
+  interface Hmac {
+    update(data: string | Uint8Array, inputEncoding?: string): Hmac;
+    digest(): Buffer;
+    digest(encoding: "hex" | "base64" | "base64url"): string;
+  }
+  interface Verify {
+    update(data: string | Uint8Array): Verify;
+    end(): void;
+    verify(key: unknown, signature: Uint8Array): boolean;
+  }
   interface CipherGCM {
-    update(data: Uint8Array): Buffer;
+    update(data: Uint8Array | string, inputEncoding?: string): Buffer;
     final(): Buffer;
     getAuthTag(): Buffer;
   }
@@ -113,31 +201,56 @@ declare module "node:crypto" {
     update(data: Uint8Array): Buffer;
     final(): Buffer;
   }
+  export function createHash(algorithm: string): Hash;
+  export function createHmac(algorithm: string, key: string | Uint8Array): Hmac;
+  export function createPublicKey(input: { key: Uint8Array | string; format?: string; type?: string }): unknown;
+  export function createVerify(algorithm: string): Verify;
+  export function createCipheriv(
+    algorithm: "aes-256-gcm",
+    key: Uint8Array,
+    iv: Uint8Array,
+    options?: { authTagLength?: number | undefined }
+  ): CipherGCM;
+  export function createDecipheriv(
+    algorithm: "aes-256-gcm",
+    key: Uint8Array,
+    iv: Uint8Array,
+    options?: { authTagLength?: number | undefined }
+  ): DecipherGCM;
+  export function pbkdf2Sync(
+    password: string | Uint8Array,
+    salt: Uint8Array,
+    iterations: number,
+    keylen: number,
+    digest: string
+  ): Buffer;
+  export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
+  export function randomBytes(size: number): Buffer;
   const crypto: {
-    createHash(algorithm: string): Hash;
-    createCipheriv(
-      algorithm: "aes-256-gcm",
-      key: Uint8Array,
-      iv: Uint8Array,
-      options?: { authTagLength?: number | undefined }
-    ): CipherGCM;
-    createDecipheriv(
-      algorithm: "aes-256-gcm",
-      key: Uint8Array,
-      iv: Uint8Array,
-      options?: { authTagLength?: number | undefined }
-    ): DecipherGCM;
-    pbkdf2Sync(
-      password: string | Uint8Array,
-      salt: Uint8Array,
-      iterations: number,
-      keylen: number,
-      digest: string
-    ): Buffer;
-    timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
-    randomBytes(size: number): Buffer;
+    createHash: typeof createHash;
+    createHmac: typeof createHmac;
+    createPublicKey: typeof createPublicKey;
+    createVerify: typeof createVerify;
+    createCipheriv: typeof createCipheriv;
+    createDecipheriv: typeof createDecipheriv;
+    pbkdf2Sync: typeof pbkdf2Sync;
+    timingSafeEqual: typeof timingSafeEqual;
+    randomBytes: typeof randomBytes;
   };
   export default crypto;
+}
+
+declare module "node:zlib" {
+  export function inflateRaw(
+    buf: Uint8Array,
+    callback: (err: Error | null, result: Buffer) => void
+  ): void;
+  export function inflateRawSync(buf: Uint8Array, options?: { maxOutputLength?: number }): Buffer;
+  const zlib: {
+    inflateRaw: typeof inflateRaw;
+    inflateRawSync: typeof inflateRawSync;
+  };
+  export default zlib;
 }
 
 declare module "node:dns/promises" {
@@ -265,49 +378,72 @@ declare module "node:http" {
 }
 
 declare module "node:child_process" {
-  namespace child_process {
-    export interface SpawnOptions {
-      env?: Record<string, string> | undefined;
-      cwd?: string | undefined;
-      detached?: boolean | undefined;
-      stdio?: "ignore" | "pipe" | "inherit" | undefined;
-      windowsHide?: boolean | undefined;
-    }
-    export interface ChildProcess {
-      readonly pid?: number | undefined;
-      unref(): void;
-      kill(signal?: string | number): boolean;
-      on(event: "exit", listener: (code: number | null) => void): this;
-      on(event: "error", listener: (err: Error) => void): this;
-    }
-    export interface ExecFileOptions {
-      env?: NodeJS.ProcessEnv | undefined;
-      timeout?: number | undefined;
-      windowsHide?: boolean | undefined;
-    }
-    export interface ExecFileSyncOptions {
-      env?: NodeJS.ProcessEnv | undefined;
-      timeout?: number | undefined;
-      windowsHide?: boolean | undefined;
-      stdio?: "ignore" | "pipe" | "inherit" | undefined;
-    }
-    export function execFile(
-      command: string,
-      args: readonly string[],
-      options: ExecFileOptions,
-      callback: (error: Error | null, stdout: string, stderr: string) => void
-    ): void;
-    export function execFileSync(
-      command: string,
-      args: readonly string[],
-      options?: ExecFileSyncOptions
-    ): Buffer;
-    export function spawn(
-      command: string,
-      args: readonly string[],
-      options?: SpawnOptions
-    ): ChildProcess;
+  export interface ChildStream {
+    on(event: "data", listener: (chunk: Buffer) => void): this;
   }
+  export interface SpawnOptions {
+    env?: Record<string, string | undefined> | undefined;
+    cwd?: string | undefined;
+    detached?: boolean | undefined;
+    stdio?:
+      | "ignore"
+      | "pipe"
+      | "inherit"
+      | readonly ("ignore" | "pipe" | "inherit")[]
+      | undefined;
+    windowsHide?: boolean | undefined;
+  }
+  export interface ChildWritableStream {
+    write(chunk: string | Uint8Array): boolean;
+    end(chunk?: string | Uint8Array): void;
+  }
+  export interface ChildProcess {
+    readonly pid?: number | undefined;
+    readonly stdin?: ChildWritableStream | null | undefined;
+    readonly stdout?: ChildStream | null | undefined;
+    readonly stderr?: ChildStream | null | undefined;
+    unref(): void;
+    kill(signal?: string | number): boolean;
+    on(event: "exit" | "close", listener: (code: number | null) => void): this;
+    on(event: "error", listener: (err: Error) => void): this;
+    once(event: "exit" | "close", listener: (code: number | null) => void): this;
+    once(event: "error", listener: (err: Error) => void): this;
+  }
+  export interface ExecFileOptions {
+    cwd?: string | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+    timeout?: number | undefined;
+    windowsHide?: boolean | undefined;
+  }
+  export interface ExecFileSyncOptions {
+    cwd?: string | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+    timeout?: number | undefined;
+    windowsHide?: boolean | undefined;
+    stdio?: "ignore" | "pipe" | "inherit" | undefined;
+    encoding?: "utf8" | undefined;
+  }
+  export function execFile(
+    command: string,
+    args: readonly string[],
+    options: ExecFileOptions,
+    callback: (error: Error | null, stdout: string, stderr: string) => void
+  ): void;
+  export function execFileSync(
+    command: string,
+    args: readonly string[],
+    options?: ExecFileSyncOptions
+  ): Buffer | string;
+  export function spawn(
+    command: string,
+    args: readonly string[],
+    options?: SpawnOptions
+  ): ChildProcess;
+  const child_process: {
+    execFile: typeof execFile;
+    execFileSync: typeof execFileSync;
+    spawn: typeof spawn;
+  };
   export default child_process;
 }
 
@@ -320,6 +456,29 @@ declare module "node:vm" {
   export default vm;
 }
 
+declare module "@playwright/mcp" {
+  export interface PlaywrightMcpTool {
+    name: string;
+    description?: string | undefined;
+    inputSchema?: Record<string, unknown> | undefined;
+    annotations?: Record<string, unknown> | undefined;
+  }
+  export interface PlaywrightMcpConnection {
+    _requestHandlers?: Map<
+      string,
+      (req: { method: string; params?: Record<string, unknown> }, extra: Record<string, unknown>) => Promise<unknown>
+    >;
+    close(): Promise<void>;
+  }
+  export function createConnection(opts?: {
+    browser?: {
+      cdpEndpoint?: string | undefined;
+      launchOptions?: Record<string, unknown> | undefined;
+    } | undefined;
+    capabilities?: string[] | undefined;
+  }): Promise<PlaywrightMcpConnection>;
+}
+
 declare module "bun:sqlite" {
   export class Statement<ReturnType = unknown, Params extends unknown[] = unknown[]> {
     get(...params: Params): ReturnType | null;
@@ -327,7 +486,7 @@ declare module "bun:sqlite" {
     run(...params: Params): { changes: number; lastInsertRowid: number | bigint };
   }
   export class Database {
-    constructor(filename: string);
+    constructor(filename: string, options?: { readonly?: boolean; create?: boolean });
     exec(sql: string): void;
     query<ReturnType = unknown, Params extends unknown[] = unknown[]>(
       sql: string
@@ -341,7 +500,7 @@ declare module "bun:sqlite" {
 
 declare module "bun:test" {
   export function describe(name: string, fn: () => void): void;
-  export function test(name: string, fn: () => void | Promise<void>): void;
+  export function test(name: string, fn: () => void | Promise<void>, timeout?: number): void;
   export function afterEach(fn: () => void | Promise<void>): void;
   interface Expectation<T> {
     toBe(expected: T): void;

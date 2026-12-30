@@ -61,10 +61,17 @@ namespace NyxiumManager
         }
 
         private readonly WebView2 webView;
+        private readonly NotifyIcon trayIcon;
+        private readonly ContextMenuStrip trayMenu;
         private readonly int uiPort;
         private readonly string healthUrl;
         private readonly string appUrl;
         private Process ownedSidecar;
+        private bool forceShutdownSidecarOnClose;
+        private bool explicitQuit;
+        private bool minimizeToTray = true;
+        private bool confirmOnExit = true;
+        private bool trayHintShown;
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -128,8 +135,97 @@ namespace NyxiumManager
             webView.DefaultBackgroundColor = Color.FromArgb(9, 9, 11);
             Controls.Add(webView);
 
+            trayMenu = new ContextMenuStrip();
+            ToolStripMenuItem openItem = new ToolStripMenuItem("Mở Nyxium Control Center");
+            openItem.Click += delegate { RestoreFromTray(); };
+            ToolStripMenuItem hideItem = new ToolStripMenuItem("Ẩn xuống khay hệ thống");
+            hideItem.Click += delegate { HideToTray(false); };
+            ToolStripMenuItem quitItem = new ToolStripMenuItem("Thoát Nyxium hoàn toàn");
+            quitItem.Click += delegate { QuitCompletely(); };
+            trayMenu.Items.Add(openItem);
+            trayMenu.Items.Add(hideItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(quitItem);
+
+            trayIcon = new NotifyIcon();
+            trayIcon.Text = "Nyxium Control Center";
+            trayIcon.Icon = Icon ?? SystemIcons.Application;
+            trayIcon.ContextMenuStrip = trayMenu;
+            trayIcon.Visible = true;
+            trayIcon.DoubleClick += delegate { RestoreFromTray(); };
+
             Load += OnFormLoad;
             FormClosing += OnFormClosing;
+        }
+
+        private void RestoreFromTray()
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke((MethodInvoker)RestoreFromTray);
+                return;
+            }
+            Show();
+            ShowInTaskbar = true;
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = FormWindowState.Normal;
+            }
+            Activate();
+            SetForegroundWindow(Handle);
+        }
+
+        private void HideToTray(bool showHint)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke((MethodInvoker)delegate { HideToTray(showHint); });
+                return;
+            }
+            ShowInTaskbar = false;
+            Hide();
+            if (showHint && !trayHintShown)
+            {
+                trayHintShown = true;
+                try
+                {
+                    trayIcon.ShowBalloonTip(
+                        2500,
+                        "Nyxium Control Center",
+                        "Ứng dụng đang chạy nền dưới khay hệ thống. Nhấp đúp biểu tượng để mở lại.",
+                        ToolTipIcon.Info
+                    );
+                }
+                catch
+                {
+                    // Ignore balloon tip errors on restricted desktops
+                }
+            }
+        }
+
+        private void QuitCompletely()
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke((MethodInvoker)QuitCompletely);
+                return;
+            }
+            if (confirmOnExit && !forceShutdownSidecarOnClose)
+            {
+                DialogResult answer = MessageBox.Show(
+                    this,
+                    "Bạn có chắc muốn thoát hoàn toàn Nyxium Control Center không?",
+                    "Nyxium Control Center",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question
+                );
+                if (answer != DialogResult.Yes)
+                {
+                    return;
+                }
+            }
+            explicitQuit = true;
+            Close();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -188,7 +284,7 @@ namespace NyxiumManager
                 base.WndProc(ref m);
                 if (WindowState == FormWindowState.Normal && m.Result == (IntPtr)HTCLIENT)
                 {
-                    int xy = m.LParam.ToInt32();
+                    int xy = unchecked((int)m.LParam.ToInt64());
                     int x = (short)(xy & 0xFFFF);
                     int y = (short)((xy >> 16) & 0xFFFF);
                     Point pt = PointToClient(new Point(x, y));
@@ -270,6 +366,21 @@ namespace NyxiumManager
             return string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
                 && uri.Port == expectedPort;
+        }
+
+        private static bool? ExtractJsonBoolField(string json, string fieldName)
+        {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(fieldName))
+            {
+                return null;
+            }
+            string pattern = "\"" + Regex.Escape(fieldName) + "\"\\s*:\\s*\"?(true|false)\"?";
+            Match match = Regex.Match(json, pattern, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                return null;
+            }
+            return string.Equals(match.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string ExtractJsonStringField(string json, string fieldName)
@@ -361,6 +472,26 @@ namespace NyxiumManager
                 {
                     Close();
                 });
+                return;
+            }
+            if (string.Equals(action, "hide-to-tray", StringComparison.Ordinal))
+            {
+                HideToTray(true);
+                return;
+            }
+            if (string.Equals(action, "quit", StringComparison.Ordinal))
+            {
+                QuitCompletely();
+                return;
+            }
+            if (string.Equals(action, "restart-for-update", StringComparison.Ordinal))
+            {
+                explicitQuit = true;
+                forceShutdownSidecarOnClose = true;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    Close();
+                });
             }
         }
 
@@ -392,11 +523,34 @@ namespace NyxiumManager
                 if (string.Equals(msgType, "nyxium-open-external", StringComparison.Ordinal))
                 {
                     OpenExternalHttps(ExtractJsonStringField(json, "url"));
+                    return;
+                }
+                if (string.Equals(msgType, "nyxium-tray", StringComparison.Ordinal))
+                {
+                    bool? minTray = ExtractJsonBoolField(json, "minimizeToTray");
+                    if (minTray.HasValue)
+                    {
+                        minimizeToTray = minTray.Value;
+                    }
+                    bool? confExit = ExtractJsonBoolField(json, "confirmOnExit");
+                    if (confExit.HasValue)
+                    {
+                        confirmOnExit = confExit.Value;
+                    }
                 }
             }
             catch
             {
                 // Ignore malformed script messages
+            }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (Visible && !ShowInTaskbar)
+            {
+                ShowInTaskbar = true;
             }
         }
 
@@ -414,6 +568,7 @@ namespace NyxiumManager
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error
                     );
+                    explicitQuit = true;
                     Close();
                     return;
                 }
@@ -449,19 +604,49 @@ namespace NyxiumManager
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );
+                explicitQuit = true;
                 Close();
             }
         }
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
+            bool disableTrayClose = string.Equals(
+                Environment.GetEnvironmentVariable("NYXIUM_DISABLE_TRAY_CLOSE"),
+                "1",
+                StringComparison.Ordinal
+            );
+            if (!explicitQuit && !forceShutdownSidecarOnClose && !disableTrayClose && minimizeToTray && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                HideToTray(true);
+                return;
+            }
+
+            try
+            {
+                if (trayIcon != null)
+                {
+                    trayIcon.Visible = false;
+                    trayIcon.Dispose();
+                }
+                if (trayMenu != null)
+                {
+                    trayMenu.Dispose();
+                }
+            }
+            catch
+            {
+                // Ignore tray disposal errors during exit
+            }
+
             try
             {
                 if (ownedSidecar == null || ownedSidecar.HasExited)
                 {
                     return;
                 }
-                int activeProfiles = QueryRunningProfilesCount();
+                int activeProfiles = forceShutdownSidecarOnClose ? 0 : QueryRunningProfilesCount();
                 if (activeProfiles == 0)
                 {
                     ownedSidecar.Kill();
@@ -632,6 +817,8 @@ namespace NyxiumManager
             psi.CreateNoWindow = true;
             psi.WindowStyle = ProcessWindowStyle.Hidden;
             psi.EnvironmentVariables["NYXIUM_UI_PORT"] = uiPort.ToString();
+            psi.EnvironmentVariables["NYXIUM_MANAGER_EXE"] = Application.ExecutablePath;
+            psi.EnvironmentVariables["NYXIUM_MANAGER_PID"] = Process.GetCurrentProcess().Id.ToString();
 
             ownedSidecar = Process.Start(psi);
 

@@ -61,8 +61,19 @@ export function serializeProfileView(
     fingerprintSeed: profile.fingerprintSeed,
     ...(profile.customNo !== undefined ? { customNo: profile.customNo } : {}),
     ...(profile.group !== undefined ? { group: profile.group } : {}),
+    ...(profile.folderId !== undefined ? { folderId: profile.folderId } : {}),
+    ...(profile.tags !== undefined ? { tags: profile.tags } : {}),
     ...(profile.notes !== undefined ? { notes: profile.notes } : {}),
     ...(profile.bookmarks !== undefined ? { bookmarks: profile.bookmarks } : {}),
+    browserRuntime: profile.browserRuntime ?? "nyxium",
+    hasTotp: Boolean(profile.totpSecret),
+    ...(profile.username !== undefined ? { username: profile.username } : {}),
+    ...(profile.email !== undefined ? { email: profile.email } : {}),
+    ...(profile.platform !== undefined ? { platform: profile.platform } : {}),
+    ...(profile.accId !== undefined ? { accId: profile.accId } : {}),
+    hasPassword: Boolean(profile.password),
+    hasEmailPassword: Boolean(profile.emailPassword),
+    revision: profile.revision ?? 1,
     ...(redactedProxy ? { proxy: redactedProxy } : {}),
     fingerprint: profile.fingerprint,
     policy: profile.policy,
@@ -264,13 +275,25 @@ export function buildPresetOrMergedProfile(
       : "disable_non_proxied_udp";
   const notesResolved = b.notes !== undefined ? b.notes : existing?.notes;
   const bookmarksResolved = b.bookmarks !== undefined ? b.bookmarks : existing?.bookmarks;
+  const pickAccount = (key: "browserRuntime" | "folderId" | "totpSecret" | "username" | "password" | "email" | "emailPassword" | "platform" | "accId") =>
+    b[key] !== undefined ? b[key] : existing?.[key];
 
   return parseProfilePayload(
     {
       ...preset,
+      tags: b.tags === undefined ? existing?.tags : b.tags,
       ...(existing ? { createdAt: existing.createdAt } : {}),
       ...(notesResolved !== undefined ? { notes: notesResolved } : {}),
       ...(bookmarksResolved !== undefined ? { bookmarks: bookmarksResolved } : {}),
+      ...(pickAccount("browserRuntime") !== undefined ? { browserRuntime: pickAccount("browserRuntime") } : {}),
+      ...(pickAccount("folderId") !== undefined ? { folderId: pickAccount("folderId") } : {}),
+      ...(pickAccount("totpSecret") !== undefined ? { totpSecret: pickAccount("totpSecret") } : {}),
+      ...(pickAccount("username") !== undefined ? { username: pickAccount("username") } : {}),
+      ...(pickAccount("password") !== undefined ? { password: pickAccount("password") } : {}),
+      ...(pickAccount("email") !== undefined ? { email: pickAccount("email") } : {}),
+      ...(pickAccount("emailPassword") !== undefined ? { emailPassword: pickAccount("emailPassword") } : {}),
+      ...(pickAccount("platform") !== undefined ? { platform: pickAccount("platform") } : {}),
+      ...(pickAccount("accId") !== undefined ? { accId: pickAccount("accId") } : {}),
       ...(nextProxy !== undefined ? { proxy: nextProxy } : {}),
       fingerprint: {
         ...(existing && existing.fingerprint.os === os

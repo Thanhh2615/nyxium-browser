@@ -664,9 +664,12 @@ struct BrowserWorkspaceView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(isProxied ? NyxiumTheme.accentSoft : NyxiumTheme.ctl)
                         .frame(width: 28, height: 28)
-                    NyxiumFoxMarkShape()
-                        .fill(isProxied ? NyxiumTheme.accent : NyxiumTheme.inkSoft)
-                        .frame(width: 14, height: 14)
+                    Image("NyxiumBrandMark")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(isProxied ? NyxiumTheme.accent : NyxiumTheme.inkSoft)
+                        .frame(width: 18, height: 18)
                 }
                 .frame(width: 44, height: 44)
             }
@@ -1321,23 +1324,5 @@ private struct PageToolsSheet: View {
             }
             dismiss()
         }
-    }
-}
-
-/// Crisp geometric Nyxium Fox brand mark rendered inside the Profile Switcher icon.
-private struct NyxiumFoxMarkShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let w = rect.width
-        let h = rect.height
-        var path = Path()
-        path.move(to: CGPoint(x: w * 0.14, y: h * 0.08))
-        path.addLine(to: CGPoint(x: w * 0.36, y: h * 0.30))
-        path.addLine(to: CGPoint(x: w * 0.64, y: h * 0.30))
-        path.addLine(to: CGPoint(x: w * 0.86, y: h * 0.08))
-        path.addLine(to: CGPoint(x: w * 0.94, y: h * 0.56))
-        path.addLine(to: CGPoint(x: w * 0.50, y: h * 0.94))
-        path.addLine(to: CGPoint(x: w * 0.06, y: h * 0.56))
-        path.closeSubpath()
-        return path
     }
 }
