@@ -61,18 +61,21 @@ jobs:
           compatible = [c for c in candidates if (c[0], c[1]) <= sdk_tuple]
           chosen = max(compatible) if compatible else min(candidates)
           major, minor, _, name, udid = chosen
-          print(f"{udid}|{name}|iOS {major}.{minor} (SDK {sdk_raw})")
+          print(f"{udid}|{major}.{minor}|{name}|iOS {major}.{minor} (SDK {sdk_raw})")
           PY
           )
-          SIM_UDID="${SIM_INFO%%|*}"
+          IFS='|' read -r SIM_UDID SIM_IOS_VER SIM_NAME SIM_DESC <<< "${SIM_INFO}"
           SIM_ARCH="$(uname -m)"
-          echo "Using Simulator: ${SIM_INFO} [${SIM_ARCH}]"
+          echo "Using Simulator: ${SIM_UDID}|${SIM_NAME}|${SIM_DESC} [${SIM_ARCH}]"
           xcrun simctl boot "${SIM_UDID}" || true
+          # Match simulator deployment target during XCTest to avoid Xcode 16.4 / iOS 18.5 Simulator
+          # dyld crash on /usr/lib/swift/libswiftWebKit.dylib; Release iphoneos build keeps iOS 17.0.
           xcodebuild test \
             -project ios/Nyxium.xcodeproj \
             -scheme Nyxium \
             -destination "platform=iOS Simulator,arch=${SIM_ARCH},id=${SIM_UDID}" \
             -derivedDataPath build/ios-sim-derived \
+            IPHONEOS_DEPLOYMENT_TARGET="${SIM_IOS_VER}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
