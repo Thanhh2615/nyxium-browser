@@ -470,6 +470,198 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
     expect(stdEnv.open("https://partner.example/three", "_blank")).not.toBeNull();
   });
 
+  test("anti_popup_main.js blocks generic same-origin redirect trampolines and media-player popunders without hardcoded domains or player classes", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-ext-trampoline-"));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const userDataDir = path.join(dir, "prof_std_trampoline");
+    fs.mkdirSync(userDataDir, { recursive: true });
+
+    const profile = createNyxiumProfilePreset({
+      id: "prof_std_trampoline",
+      name: "Shield Standard",
+      os: "windows",
+      adBlockEnabled: true,
+      adBlockLevel: "standard",
+      stripTrackingParams: true,
+      blockCookieBanners: true,
+    });
+    profile.policy.popupMode = "block";
+
+    const extDir = buildProfilePrivacyExtension(userDataDir, profile, [], []);
+    const antiJs = fs.readFileSync(path.join(extDir, "anti_popup_main.js"), "utf8");
+    const dnr = JSON.parse(fs.readFileSync(path.join(extDir, "dnr_rules.json"), "utf8")) as Array<{
+      id: number;
+      condition: { urlFilter?: string };
+    }>;
+    expect(dnr.filter((r) => r.id >= 5).map((r) => r.condition.urlFilter)).toContain("*/smartpop/*");
+
+    const openedUrls: string[] = [];
+    let anchorClicks = 0;
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    interface FakeEl {
+      tagName: string;
+      href: string;
+      target: string;
+      textContent: string;
+      style: Record<string, string>;
+      children: FakeEl[];
+      parentElement: FakeEl | null;
+      isConnected: boolean;
+      getAttribute: (k: string) => string | null;
+      getBoundingClientRect: () => { width: number; height: number; right: number; bottom: number };
+      append: (child: FakeEl) => FakeEl;
+      querySelector: (sel: string) => FakeEl | null;
+      closest: (sel: string) => FakeEl | null;
+    }
+    const makeEl = (tag: string, attrs: Record<string, string> = {}): FakeEl => {
+      const children: FakeEl[] = [];
+      const el: FakeEl = {
+        tagName: tag.toUpperCase(),
+        href: attrs.href ?? "",
+        target: attrs.target ?? "",
+        textContent: attrs.text ?? "",
+        style: { pointerEvents: "", position: "static", opacity: "1", zIndex: "0", backgroundColor: "" },
+        children,
+        parentElement: null,
+        isConnected: attrs.connected !== "false",
+        getAttribute: (k: string) => attrs[k] ?? null,
+        getBoundingClientRect: () => ({ width: 200, height: 40, right: 200, bottom: 40 }),
+        append(child: FakeEl) {
+          child.parentElement = el;
+          children.push(child);
+          return child;
+        },
+        querySelector(sel: string): FakeEl | null {
+          const wantTags = sel.split(",").map((s) => s.trim().toUpperCase());
+          const walk = (nodes: FakeEl[]): FakeEl | null => {
+            for (const n of nodes) {
+              if (wantTags.includes(n.tagName)) return n;
+              const hit = walk(n.children);
+              if (hit) return hit;
+            }
+            return null;
+          };
+          return walk(children);
+        },
+        closest(sel: string): FakeEl | null {
+          const parts = sel.split(",").map((s) => s.trim());
+          for (const p of parts) {
+            if (p === "a[href]" && tag === "a" && attrs.href) return el;
+            if (p === "button" && tag === "button") return el;
+            if (p === '[role="button"]' && attrs.role === "button") return el;
+          }
+          return el.parentElement ? el.parentElement.closest(sel) : null;
+        },
+      };
+      return el;
+    };
+    function FakeAnchor(this: Record<string, unknown>) {
+      this.tagName = "A";
+    }
+    FakeAnchor.prototype.click = function () { anchorClicks += 1; };
+    const win: Record<string, unknown> = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      location: { href: "https://watch.example/vi/ep-01", hostname: "watch.example", origin: "https://watch.example" },
+      open: (u: string) => { openedUrls.push(u); return { closed: false }; },
+      getComputedStyle: (el: { style: Record<string, string> }) => el.style,
+      addEventListener: () => undefined,
+      URL,
+      HTMLAnchorElement: FakeAnchor,
+    };
+    const doc = {
+      readyState: "complete",
+      contains: (n: { isConnected?: boolean }) => n.isConnected !== false,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: (t: string, fn: (ev: unknown) => void) => {
+        const arr = listeners.get(t) ?? [];
+        arr.push(fn);
+        listeners.set(t, arr);
+      },
+    };
+    win.document = doc;
+    vm.runInContext(
+      antiJs,
+      vm.createContext({
+        window: win,
+        document: doc,
+        location: win.location,
+        URL,
+        HTMLAnchorElement: FakeAnchor,
+        getComputedStyle: win.getComputedStyle,
+        Function,
+        WeakMap,
+        Date,
+        Math,
+        Set,
+        RegExp,
+        String,
+        Number,
+        Boolean,
+        decodeURIComponent,
+      })
+    );
+    const fireClick = (target: unknown) => {
+      let prevented = false;
+      const ev = { target, isTrusted: true, preventDefault: () => { prevented = true; }, stopImmediatePropagation: () => undefined };
+      for (const fn of listeners.get("click") ?? []) fn(ev);
+      return prevented;
+    };
+    const open = win.open as (u?: string, t?: string) => unknown;
+
+    // 1. Arbitrary same-origin route + arbitrary param name carrying an external URL is blocked without user link click
+    expect(open("/pop?url=https%3A%2F%2Funknown-burner-domain.xyz%2F1919723%2F", "_blank")).toBeNull();
+    expect(open("/v2/any-route?x=https%3A%2F%2Fanother-burner.test%2Foffer", "_blank")).toBeNull();
+    expect(open("/x?p=https%253A%252F%252Fdouble-encoded.test%2Fad", "_blank")).toBeNull();
+
+    // 2. Clicking a button inside ANY custom HTML5 video container (no library-specific class) blocks both trampoline and direct popunders
+    const playerBox = makeEl("div");
+    playerBox.append(makeEl("video"));
+    const controls = makeEl("div");
+    const playBtn = makeEl("button", { text: "Play" });
+    controls.append(playBtn);
+    playerBox.append(controls);
+    expect(fireClick(playBtn)).toBe(false);
+    expect(open("/pop?url=https%3A%2F%2Funknown-burner-domain.xyz%2F1919723%2F", "_blank")).toBeNull();
+    expect(open("https://unknown-burner-domain.xyz/1919723/", "_blank")).toBeNull();
+
+    // 3. Clicking a <a href="/any?d=<blocked>" target="_blank"> or detached synthetic trampoline a.click() is blocked
+    const trampAnchor = makeEl("a", {
+      href: "/any?d=https%3A%2F%2Ftsyndicate.com%2Fapi%2Fv1%2Fdirect%2Fabc",
+      target: "_blank",
+    });
+    expect(fireClick(trampAnchor)).toBe(true);
+    const detachedTramp = Object.assign(
+      Object.create(FakeAnchor.prototype),
+      makeEl("a", {
+        href: "/any?x=https%3A%2F%2Funknown-burner-domain.xyz%2F",
+        target: "_blank",
+        connected: "false",
+      })
+    );
+    detachedTramp.click();
+    expect(anchorClicks).toBe(0);
+
+    // 4. Benign same-origin pages (even with same-origin next=), OAuth trampolines, explicit user link to benign external trampoline, and normal non-player button popups STILL work
+    expect(open("https://watch.example/account?next=https%3A%2F%2Fwatch.example%2Fhome", "_blank")).not.toBeNull();
+    expect(open("/auth?continue=https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fauth", "_blank")).not.toBeNull();
+    const benignLink = makeEl("a", { href: "/out?to=https%3A%2F%2Fdocs.example%2Fguide", target: "_blank", text: "Docs" });
+    expect(fireClick(benignLink)).toBe(false);
+    expect(open("/out?to=https%3A%2F%2Fdocs.example%2Fguide", "_blank")).not.toBeNull();
+    const pageCard = makeEl("div");
+    const normalBtn = makeEl("button", { text: "Share" });
+    pageCard.append(normalBtn);
+    fireClick(normalBtn);
+    expect(open("https://partner.example/share", "_blank")).not.toBeNull();
+    expect(openedUrls).toEqual([
+      "https://watch.example/account?next=https%3A%2F%2Fwatch.example%2Fhome",
+      "/auth?continue=https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fauth",
+      "/out?to=https%3A%2F%2Fdocs.example%2Fguide",
+      "https://partner.example/share",
+    ]);
+  });
+
   test("launcher emits --load-extension safely, orchestrator builds extension on launch, and server enforces route-scoped body limits + CRUD routes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-t3-int-"));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));

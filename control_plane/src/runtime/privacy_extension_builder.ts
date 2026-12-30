@@ -283,6 +283,63 @@ function buildAntiPopupMainScript(profile: NyxiumProfile): string {
     }
   }
 
+  function parseNestedHttpUrl(rawVal) {
+    if (!rawVal) return null;
+    var candidate = String(rawVal).trim();
+    if (!candidate) return null;
+    if (!/^https?:\\/\\//i.test(candidate)) {
+      try {
+        var decoded = decodeURIComponent(candidate).trim();
+        if (/^https?:\\/\\//i.test(decoded)) candidate = decoded;
+      } catch (_) {}
+    }
+    if (!/^https?:\\/\\//i.test(candidate)) return null;
+    try {
+      var nested = new URL(candidate);
+      return (nested.protocol === "http:" || nested.protocol === "https:") ? nested : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function unwrapTrampolineUrl(parsedUrl) {
+    if (!parsedUrl || !parsedUrl.searchParams) return { url: parsedUrl, isTrampoline: false };
+    var curOrigin = (location && location.origin) ? String(location.origin).toLowerCase() : "";
+    if (!curOrigin || String(parsedUrl.origin || "").toLowerCase() !== curOrigin) {
+      return { url: parsedUrl, isTrampoline: false };
+    }
+    try {
+      var entries = parsedUrl.searchParams.entries();
+      var step = entries.next();
+      while (!step.done) {
+        var nested = parseNestedHttpUrl(step.value && step.value[1]);
+        if (nested && String(nested.origin || "").toLowerCase() !== curOrigin) {
+          return { url: nested, isTrampoline: true };
+        }
+        step = entries.next();
+      }
+    } catch (_) {}
+    return { url: parsedUrl, isTrampoline: false };
+  }
+
+  function isInsideMediaPlayer(el) {
+    var cur = el;
+    for (var depth = 0; cur && depth < 5; depth += 1) {
+      var tag = String(cur.tagName || "").toUpperCase();
+      if (tag === "VIDEO" || tag === "AUDIO") return true;
+      if (tag === "BODY" || tag === "HTML" || tag === "MAIN" || tag === "ARTICLE" || tag === "NAV" || tag === "HEADER" || tag === "FOOTER") {
+        return false;
+      }
+      try {
+        if (typeof cur.querySelector === "function" && cur.querySelector("video, audio") && !cur.querySelector("main, article, nav, header, footer")) {
+          return true;
+        }
+      } catch (_) {}
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function isNewContextTarget(anchor, rawTarget) {
     var t = String(rawTarget || "").trim().toLowerCase();
     if (!t && typeof document.querySelector === "function") {
@@ -374,7 +431,9 @@ function buildAntiPopupMainScript(profile: NyxiumProfile): string {
     }
     lastGestureAt = Date.now();
     if (anchor) {
-      var parsedAnchor = parseTargetUrl(anchor.href || (typeof anchor.getAttribute === "function" ? anchor.getAttribute("href") : ""));
+      var rawAnchor = parseTargetUrl(anchor.href || (typeof anchor.getAttribute === "function" ? anchor.getAttribute("href") : ""));
+      var unwrappedAnchor = unwrapTrampolineUrl(rawAnchor);
+      var parsedAnchor = unwrappedAnchor.url;
       var anchorHost = parsedAnchor ? String(parsedAnchor.hostname || "").toLowerCase() : "";
       var targetAttr = anchor.target || (typeof anchor.getAttribute === "function" ? anchor.getAttribute("target") : "");
       var opensNewCtx = isNewContextTarget(anchor, targetAttr);
@@ -393,14 +452,17 @@ function buildAntiPopupMainScript(profile: NyxiumProfile): string {
         btn = target.closest("button, [role=\\"button\\"]");
       }
     } catch (_) {}
-    lastClickWasExplicitControl = Boolean(btn);
+    lastClickWasExplicitControl = Boolean(btn) && !isInsideMediaPlayer(btn) && !isInsideMediaPlayer(target);
     lastClickAnchorHost = "";
   }, true);
 
   if (typeof window.open === "function") {
     var nativeOpen = window.open;
     window.open = maskNative(function open(url, target, features) {
-      var parsedDest = parseTargetUrl(url);
+      var rawParsed = parseTargetUrl(url);
+      var unwrapped = unwrapTrampolineUrl(rawParsed);
+      var parsedDest = unwrapped.url;
+      var isTrampoline = unwrapped.isTrampoline;
       if (!parsedDest) {
         var blankGestureFresh = (Date.now() - lastGestureAt) <= 1500;
         if (strictCrossOrigin || !blankGestureFresh || gesturePopups >= 1 || !lastClickWasExplicitControl) {
@@ -416,7 +478,7 @@ function buildAntiPopupMainScript(profile: NyxiumProfile): string {
       if (!isAllowedOriginUrl(parsedDest)) {
         var gestureFresh = (Date.now() - lastGestureAt) <= 1500;
         var explicitAnchorMatch = lastClickAnchorHost === destHost && gestureFresh;
-        if (strictCrossOrigin && !explicitAnchorMatch) {
+        if ((strictCrossOrigin || isTrampoline) && !explicitAnchorMatch) {
           return null;
         }
         if (!gestureFresh || gesturePopups >= 1 || (!lastClickWasExplicitControl && !explicitAnchorMatch)) {
@@ -434,7 +496,8 @@ function buildAntiPopupMainScript(profile: NyxiumProfile): string {
       var href = this.href || (typeof this.getAttribute === "function" ? this.getAttribute("href") : "");
       var targetAttr = this.target || (typeof this.getAttribute === "function" ? this.getAttribute("target") : "");
       var opensNewCtx = isNewContextTarget(this, targetAttr);
-      var parsedDest = parseTargetUrl(href);
+      var unwrappedDest = unwrapTrampolineUrl(parseTargetUrl(href));
+      var parsedDest = unwrappedDest.url;
       var destHost = parsedDest ? String(parsedDest.hostname || "").toLowerCase() : "";
       var detached = (typeof document.contains === "function") ? !document.contains(this) : false;
       var offscreen = false;

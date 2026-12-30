@@ -212,6 +212,7 @@ export const AD_URL_FILTER_PATTERNS: readonly string[] = [
   "*/adsbygoogle.js",
   "*/gpt/pubads_impl*",
   "*/outbrain.js",
+  "*/smartpop/*",
 ];
 
 /** Standard cosmetic CSS selectors mirroring iOS `ShieldFilterEngine.swift` plus desktop ad slots. */
