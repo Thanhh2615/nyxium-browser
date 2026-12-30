@@ -99,7 +99,11 @@ test("Zero legacy or reference project names remain across repository sources an
   for (const file of walkFiles(REPO_ROOT)) {
     const ext = path.extname(file).toLowerCase();
     if (binaryExts.has(ext)) continue;
-    const text = fs.readFileSync(file, "utf8");
+    const raw = fs.readFileSync(file, "utf8");
+    const text =
+      path.basename(file) === "bun.lock"
+        ? raw.replace(/"sha512-[A-Za-z0-9+/=]+"/g, '""')
+        : raw;
     const m = text.match(forbiddenRe);
     if (m) {
       violations.push(`${path.relative(REPO_ROOT, file)}: ${m[0]}`);

@@ -2,6 +2,19 @@
 
 All notable changes to **Nyxium Antidetect Browser** are documented in this file.
 
+## [1.1.7] - 2026-12-31
+
+### Fixed
+- **Generic Redirect Trampoline Unwrapping & Media-Player Click Guard (`control_plane/src/runtime/privacy_extension_builder.ts`, `control_plane/src/network/adblock_filter.ts`):**
+  - Unwraps same-origin redirect trampoline URLs carrying nested cross-origin `http(s)` query parameters (raw or URL-encoded) during gesture capture, `window.open`, and `a.click()`, blocking forced third-party popunders/redirects unless explicitly matched to an anchor click.
+  - Added `isInsideMediaPlayer()` guard so buttons/overlays wrapping `<video>` or `<audio>` elements cannot grant `lastClickWasExplicitControl` permission for popunders or `about:blank` popups.
+  - Added `*/smartpop/*` to `AD_URL_FILTER_PATTERNS`.
+  - Added regression coverage in `tests/control_plane/templates_and_privacy_ext.test.ts`.
+- **CI Contract False Positive on `bun.lock` (`tests/node/nyxium_contract.test.mjs`):** Stripped `"sha512-..."` integrity hash literals when scanning `bun.lock` so random base64 substrings in dependency hashes no longer trigger the legacy-name check while keeping package names scanned.
+
+### Notes
+- Chromium engine binary (`154.0.8037.57-nyx.1`) is unchanged from `v1.1.6`; `NyxiumEngine-win-x64-v1.1.7.zip` carries the verified `v1.1.6` engine payload for release parity.
+
 ## [1.1.6] - 2026-12-30
 
 ### Added

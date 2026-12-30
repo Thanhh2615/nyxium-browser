@@ -141,7 +141,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       let updatesStatusCache = null;
       let updatesDownloadTimer = null;
       let updatesRefreshInFlight = false;
-      let desktopAppVersion = "1.1.6";
+      let desktopAppVersion = "1.1.7";
 
       const elCmdBackdrop = document.getElementById("command-palette");
       const elCmdInput = document.getElementById("cmd-input");

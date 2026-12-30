@@ -16,7 +16,7 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
           <img class="brand-mark" src="/assets/logo.png" alt="Nyxium" />
           <span class="navlabel">Nyxium</span>
         </div>
-        <span id="app-version-label" class="appversion">v1.1.6</span>
+        <span id="app-version-label" class="appversion">v1.1.7</span>
         <button id="btn-rail-toggle" class="rail-toggle" type="button" title="Thu gọn thanh bên" aria-label="Thu gọn thanh bên"></button>
       </div>
 
@@ -537,7 +537,7 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
           <span class="stat-item stat-secondary">DoH <b id="st-doh">0</b> · SNI-Split <b id="st-sni">0</b></span>
         </div>
         <div class="status-right">
-          <span id="st-desktop-ver" class="mono" style="color:var(--muted);">Desktop v1.1.6</span>
+          <span id="st-desktop-ver" class="mono" style="color:var(--muted);">Desktop v1.1.7</span>
           <span class="mono stat-secondary" style="color:var(--faint);">·</span>
           <span id="st-engine-ver" class="mono stat-secondary" style="color:var(--muted);">Engine ...</span>
         </div>
