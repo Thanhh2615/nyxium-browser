@@ -369,6 +369,7 @@ export class AppUpdateService {
   private readonly spawnUpdater: DesktopUpdaterSpawner;
   private readonly repo: string;
   private readonly releasesListUrl: string;
+  private cachedAppVersion: string | null = null;
 
   private recordsCache: { records: ParsedReleaseRecord[]; fetchedAtMs: number; error: string | null } | null = null;
   private gitCache: { status: GitWorkspaceStatus; fetchedAtMs: number } | null = null;
@@ -390,13 +391,17 @@ export class AppUpdateService {
   }
 
   getCurrentAppVersion(): string {
+    if (this.cachedAppVersion !== null) {
+      return this.cachedAppVersion;
+    }
     try {
       const raw = fs.readFileSync(path.join(this.repoRoot, "package.json"), "utf8");
       const parsed: unknown = JSON.parse(raw);
       if (typeof parsed === "object" && parsed !== null) {
         const version = (parsed as Record<string, unknown>).version;
         if (typeof version === "string" && version.trim().length > 0) {
-          return version.trim();
+          this.cachedAppVersion = version.trim();
+          return this.cachedAppVersion;
         }
       }
     } catch {

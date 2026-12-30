@@ -813,50 +813,62 @@ export class NyxiumProcessOrchestrator {
 
         const child = await this.spawnBrowser(executablePath, launchArgs, spec.env);
         let windowFit: WindowFitWatcher | undefined;
-        if (!isFirefox && cdpPort > 0) {
-          try {
-            windowFit = this.windowFitWatcherFactory?.(profile, cdpPort) ?? undefined;
-          } catch {
-            windowFit = undefined;
+        let session: InternalSession | undefined;
+        try {
+          if (!isFirefox && cdpPort > 0) {
+            try {
+              windowFit = this.windowFitWatcherFactory?.(profile, cdpPort) ?? undefined;
+            } catch {
+              windowFit = undefined;
+            }
           }
-        }
-        const session: InternalSession = {
-          profileId,
-          pid: child.pid,
-          relayPort: relay?.port ?? 0,
-          cdpPort,
-          localProxyUrl: relay?.localProxyUrl ?? "",
-          startedAt: new Date().toISOString(),
-          userDataDir: spec.userDataDir,
-          adBlock,
-          ispBypass,
-          relay,
-          windowFit,
-          stopBrowser: child.stop,
-          engine: runtimeId,
-          wsUrl: !isFirefox && cdpPort > 0 ? `http://127.0.0.1:${cdpPort}` : null,
-        };
-        this.sessions.set(profileId, session);
+          session = {
+            profileId,
+            pid: child.pid,
+            relayPort: relay?.port ?? 0,
+            cdpPort,
+            localProxyUrl: relay?.localProxyUrl ?? "",
+            startedAt: new Date().toISOString(),
+            userDataDir: spec.userDataDir,
+            adBlock,
+            ispBypass,
+            relay,
+            windowFit,
+            stopBrowser: child.stop,
+            engine: runtimeId,
+            wsUrl: !isFirefox && cdpPort > 0 ? `http://127.0.0.1:${cdpPort}` : null,
+          };
+          this.sessions.set(profileId, session);
 
-        if (this.cdpDriverFactory && cdpPort > 0) {
-          const driver = await this.cdpDriverFactory(profileId, cdpPort, this.ipcToken);
-          session.cdpDriver = driver;
-          await replayStagedCookies(this.store, profileId, driver).catch(() => undefined);
+          if (this.cdpDriverFactory && cdpPort > 0) {
+            const driver = await this.cdpDriverFactory(profileId, cdpPort, this.ipcToken);
+            session.cdpDriver = driver;
+            await replayStagedCookies(this.store, profileId, driver).catch(() => undefined);
+          }
+        } catch (postSpawnErr) {
+          if (session && this.sessions.get(profileId) === session) {
+            this.sessions.delete(profileId);
+          }
+          windowFit?.stop();
+          await session?.cdpDriver?.close().catch(() => undefined);
+          await child.stop().catch(() => undefined);
+          throw postSpawnErr;
         }
 
+        const liveSession = session;
         if (child.onExit) {
           child.onExit(() => {
             const cur = this.sessions.get(profileId);
-            if (cur === session) {
+            if (cur === liveSession) {
               this.sessions.delete(profileId);
-              session.windowFit?.stop();
-              void session.cdpDriver?.close().catch(() => undefined);
+              liveSession.windowFit?.stop();
+              void liveSession.cdpDriver?.close().catch(() => undefined);
               if (relay) void relay.stop().catch(() => undefined);
             }
           });
         }
 
-        return this.toSnapshot(session);
+        return this.toSnapshot(liveSession);
       } catch (err) {
         if (relay) await relay.stop().catch(() => undefined);
         throw err;
@@ -1042,6 +1054,43 @@ export class NyxiumProcessOrchestrator {
       tlsFragmentSize: updated.policy.tlsFragmentSize,
     });
     return { ispBypass: preview.getSnapshot(), hotApplied: false };
+  }
+
+  /**
+   * Synchronize an already-persisted profile's live relay filters and on-disk MV3 extension
+   * without writing duplicate SQLite revisions (used by `PUT /api/profiles/:id`).
+   */
+  syncLiveSessionPolicy(profile: NyxiumProfile): void {
+    const isChromiumRuntime = (profile.browserRuntime ?? "nyxium") !== "firefox-159";
+    if (isChromiumRuntime) {
+      try {
+        const userDataDir = resolveSafeProfileDir(this.userDataRoot, profile.id);
+        this.syncPrivacyExtensionDir(profile, userDataDir, "always_if_dir_exists");
+      } catch {
+        // Best-effort extension sync on disk; relaunch rebuilds unconditionally.
+      }
+    }
+
+    const live = this.sessions.get(profile.id);
+    if (!live) return;
+    live.adBlock.configure({
+      enabled: profile.policy.adBlockEnabled,
+      level: profile.policy.adBlockLevel,
+      customDomains: profile.policy.adBlockCustomDomains,
+      cnameUncloakEnabled: profile.policy.cnameUncloakEnabled,
+    });
+    if (live.relay) {
+      live.relay.updatePrivacyPolicy?.({
+        cnameUncloakEnabled: profile.policy.cnameUncloakEnabled,
+        stripTrackingParams: profile.policy.stripTrackingParams,
+      });
+    }
+    live.ispBypass.configure({
+      dohMode: profile.policy.dohMode,
+      dohCustomUrl: profile.policy.dohCustomUrl,
+      tlsFragmentEnabled: profile.policy.tlsFragmentEnabled,
+      tlsFragmentSize: profile.policy.tlsFragmentSize,
+    });
   }
 
   private async wipeDirectorySafely(targetDir: string): Promise<void> {

@@ -555,14 +555,22 @@ export function resolveBrowserEngineStatus(opts: BrowserEngineLookupOptions): Br
       installedTag: matchedInstalled?.installedTag ?? null,
     });
   }
-  addSeed({
-    label: "Nyxium Engine (bundled)",
-    launchPath: bundledPath,
-    source: "bundled",
-    kind: "nyxium",
-    folderName: null,
-    installedTag: null,
-  });
+  const bundledExists = fs.existsSync(bundledPath);
+  const hasAnyOtherNyxiumEngine =
+    installedEntries.length > 0 ||
+    preferredExisting !== null ||
+    explicitPath !== null ||
+    envPath !== null;
+  if (bundledExists || !hasAnyOtherNyxiumEngine) {
+    addSeed({
+      label: "Nyxium Engine (bundled)",
+      launchPath: bundledPath,
+      source: "bundled",
+      kind: "nyxium",
+      folderName: null,
+      installedTag: null,
+    });
+  }
   for (const installed of installedEntries) {
     addSeed({
       label: `Nyxium Engine đã tải (${installed.installedTag ?? installed.folderName})`,
@@ -628,7 +636,10 @@ export function resolveBrowserEngineStatus(opts: BrowserEngineLookupOptions): Br
       installedTag: seed.installedTag,
       selectable: exists,
       active,
-      recommended: seed.kind === "nyxium" && (seed.source === "bundled" || seed.source === "installed" || seed.source === "preferred"),
+      recommended:
+        exists &&
+        seed.kind === "nyxium" &&
+        (seed.source === "bundled" || seed.source === "installed" || seed.source === "preferred"),
       removable: seed.folderName !== null && !active,
     };
   });

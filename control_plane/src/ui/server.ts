@@ -95,7 +95,6 @@ import {
   asObj,
   extractRequestToken,
   isNyxPackEnvelopeOrString,
-  isPlainObject,
   parseBoundedQueryInt,
   parseOptionalCoercedNumber,
   probeTcpHostPort,
@@ -286,6 +285,7 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
   }
   const logoCache: { current: CachedBrandingAsset | null } = { current: null };
   const icoCache: { current: CachedBrandingAsset | null } = { current: null };
+  const fontCache = new Map<string, Buffer>();
 
   const readBrandingAsset = (
     filePath: string,
@@ -392,13 +392,20 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
     if (method === "GET" && reqPath.startsWith("/assets/fonts/")) {
       const fontFile = reqPath.slice("/assets/fonts/".length);
       if (ALLOWED_FONT_FILES.has(fontFile)) {
-        const fontPath = path.join(fontsDir, fontFile);
-        if (fs.existsSync(fontPath)) {
+        let fontBytes = fontCache.get(fontFile);
+        if (!fontBytes) {
+          const fontPath = path.join(fontsDir, fontFile);
+          if (fs.existsSync(fontPath)) {
+            fontBytes = fs.readFileSync(fontPath);
+            fontCache.set(fontFile, fontBytes);
+          }
+        }
+        if (fontBytes) {
           res.writeHead(200, {
             "Content-Type": "font/woff2",
             "Cache-Control": "public, max-age=86400",
           });
-          res.end(fs.readFileSync(fontPath));
+          res.end(fontBytes);
           return;
         }
       }
@@ -490,7 +497,7 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
 
     try {
       if (method === "GET" && reqPath === "/api/status") {
-        const page = store.listProfiles({ limit: 50, offset: 0 });
+        const totalProfiles = store.countProfiles();
         const sessions = orchestrator.listSessions();
         const engineStat = engineService.getStatus();
         sendJson(res, 200, {
@@ -498,7 +505,7 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           engineVersion: NYXIUM_ENGINE_VERSION,
           activeEngineVersion: engineStat.version,
           activeEngineTag: engineStat.installedTag,
-          totalProfiles: page.total,
+          totalProfiles,
           runningCount: sessions.length,
           sessions,
         });
@@ -1231,19 +1238,7 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
             }
             throw error;
           }
-          orchestrator.updateAdBlock(profileId, {
-            enabled: saved.policy.adBlockEnabled,
-            level: saved.policy.adBlockLevel,
-            customDomains: saved.policy.adBlockCustomDomains,
-            cnameUncloakEnabled: saved.policy.cnameUncloakEnabled,
-            stripTrackingParams: saved.policy.stripTrackingParams,
-          });
-          orchestrator.updateIspBypass(profileId, {
-            dohMode: saved.policy.dohMode,
-            dohCustomUrl: saved.policy.dohCustomUrl,
-            tlsFragmentEnabled: saved.policy.tlsFragmentEnabled,
-            tlsFragmentSize: saved.policy.tlsFragmentSize,
-          });
+          orchestrator.syncLiveSessionPolicy(saved);
           sendJson(res, 200, serializeProfileView(saved, orchestrator));
           return;
         }
@@ -1253,6 +1248,11 @@ export async function startNyxiumUiServer(opts: UiServerOptions = {}): Promise<U
           if (!deleted) {
             sendJson(res, 404, { error: { code: "NOT_FOUND", message: `Profile "${profileId}" not found` } });
             return;
+          }
+          try {
+            orchestrator.removeUserDataDir(profileId);
+          } catch {
+            // Best-effort cleanup of deleted profile directory.
           }
           sendJson(res, 200, { deleted: true, id: profileId });
           return;
@@ -1849,6 +1849,18 @@ if (import.meta.main) {
     );
   }
   console.log(`Nyxium Control Center listening on ${ui.url}`);
+
+  let signalStopping = false;
+  const handleGracefulShutdown = () => {
+    if (signalStopping) return;
+    signalStopping = true;
+    void ui.stop().finally(() => process.exit(0));
+  };
+  const procWithSignals = process as unknown as {
+    once?: (event: string, listener: () => void) => void;
+  };
+  procWithSignals.once?.("SIGINT", handleGracefulShutdown);
+  procWithSignals.once?.("SIGTERM", handleGracefulShutdown);
 
   // Auto-exit idle sidecar if the parent NyxiumManager.exe terminates abruptly (e.g. crash or rebuild),
   // while preserving running browser sessions until they are closed.

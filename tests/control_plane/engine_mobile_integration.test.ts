@@ -9,6 +9,7 @@ import vm from "node:vm";
 import {
   BrowserEngineService,
   parseSha256Sums,
+  resolveBrowserEngineStatus,
   validateEngineDownloadUrl,
   type BrowserEngineStatus,
 } from "../../control_plane/src/runtime/browser_engine";
@@ -255,6 +256,30 @@ describe("Nyxium desktop engine manager & mobile links", () => {
       "https://example.com/NyxiumEngine.zip"
     );
     expect(validateEngineDownloadUrl("http://127.0.0.1:8080/engine.zip")).toBe("http://127.0.0.1:8080/engine.zip");
+
+    // Missing bundled executable must not emit a ghost "bundled" card when a downloaded engine exists,
+    // and non-existent candidates must never be marked recommended: true.
+    const ghostBase = makeTempDir("nyx-ghost-bundled-");
+    const ghostRepo = path.join(ghostBase, "repo");
+    const ghostState = path.join(ghostBase, "state");
+    fs.mkdirSync(ghostRepo, { recursive: true });
+    const installedDir = path.join(ghostState, "Engine", "v1.1.7");
+    fs.mkdirSync(installedDir, { recursive: true });
+    const installedBin = path.join(installedDir, binaryName);
+    fs.writeFileSync(installedBin, "fake-nyxium", "utf8");
+    const ghostStatus = resolveBrowserEngineStatus({ repoRoot: ghostRepo, stateDir: ghostState });
+    expect(ghostStatus.activeSource).toBe("installed");
+    expect(ghostStatus.candidates.some((c) => c.source === "bundled")).toBe(false);
+    expect(ghostStatus.candidates.every((c) => c.exists || !c.recommended)).toBe(true);
+
+    const emptyBase = makeTempDir("nyx-empty-engine-");
+    const emptyRepo = path.join(emptyBase, "repo");
+    const emptyState = path.join(emptyBase, "state");
+    fs.mkdirSync(emptyRepo, { recursive: true });
+    const emptyStatus = resolveBrowserEngineStatus({ repoRoot: emptyRepo, stateDir: emptyState });
+    for (const cand of emptyStatus.candidates) {
+      if (!cand.exists) expect(cand.recommended).toBe(false);
+    }
   });
 
   test("UI server exposes engine/mobile endpoints, passes selected engine path to orchestrator, and reports download errors", async () => {

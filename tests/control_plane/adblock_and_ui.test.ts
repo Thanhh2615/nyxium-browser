@@ -329,6 +329,26 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
     const expectedCloakExt = path.join(userDataRoot, cloakProfile.id, "nyxium_ext");
     expect(cloakArgs.find((a) => a.startsWith("--load-extension="))).toContain(expectedCloakExt);
     expect(fs.existsSync(path.join(expectedCloakExt, "dnr_rules.json"))).toBe(true);
+
+    // Partial failure after spawnBrowser (e.g. cdpDriverFactory throws) must stop child & clean session
+    let leakChildStopped = false;
+    const leakOrch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot,
+      spawnBrowser: async () => ({
+        pid: 9903,
+        stop: async () => {
+          leakChildStopped = true;
+        },
+      }),
+      cdpDriverFactory: async () => {
+        throw new Error("simulated CDP attach failure");
+      },
+    });
+    cleanups.push(() => leakOrch.stopAll());
+    await expect(leakOrch.launchProfile(p.id)).rejects.toThrow("simulated CDP attach failure");
+    expect(leakChildStopped).toBe(true);
+    expect(leakOrch.getSession(p.id)).toBeNull();
   });
 
   test("iOS ShieldFilterEngine mirrors desktop Shield domain and cosmetic lists verbatim", () => {
@@ -540,7 +560,8 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
     expect(listData.items[0]?.proxy.hasPassword).toBe(true);
     expect(listData.items[0]?.proxy.redactedUrl).toBe("socks5://***:***@127.0.0.1:1080");
 
-    // 4. Updating profile without sending password preserves stored password
+    // 4. Updating profile without sending password preserves stored password & bumps revision by exactly +1
+    const revBeforePut = ui.store.getProfile("ui_test_01")?.revision ?? 0;
     const updateRes = await fetch(`${ui.url}/api/profiles/ui_test_01`, {
       method: "PUT",
       headers: authHeaders,
@@ -550,7 +571,13 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
       }),
     });
     expect(updateRes.status).toBe(200);
+    const updatedView = (await updateRes.json()) as { revision?: number };
+    expect(updatedView.revision).toBe(revBeforePut + 1);
+    expect(ui.store.getProfile("ui_test_01")?.revision).toBe(revBeforePut + 1);
     expect(ui.store.getProfile("ui_test_01")?.proxy?.password).toBe("super-secret-ui-password");
+    expect(ui.store.countProfiles()).toBe(1);
+    ui.store.moveActiveProfilesToGroup(["ui_test_01"], "OpsGroup");
+    expect(ui.store.getProfile("ui_test_01")?.revision).toBe(revBeforePut + 2);
 
     // 5. Launch profile & confirm CLI proxy secret hygiene + bypass list
     const launchRes = await fetch(`${ui.url}/api/profiles/ui_test_01/launch`, {

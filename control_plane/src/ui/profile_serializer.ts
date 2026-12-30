@@ -186,12 +186,11 @@ export function buildPresetOrMergedProfile(
       (typeof b.id === "string" && b.id.trim().length > 0
         ? b.id.trim()
         : generateSafeProfileId((cand) => store.hasProfileCaseInsensitive(cand)));
-    const takenSeeds = store.getAllFingerprintSeeds();
     const resolvedFingerprintSeed =
       existing?.fingerprintSeed ??
       (b.fingerprintSeed !== undefined
         ? Math.trunc(coerceFiniteNumber(b.fingerprintSeed, "fingerprintSeed", 1, 4294967295))
-        : generateUniqueFingerprintSeed(takenSeeds));
+        : generateUniqueFingerprintSeed(store.getAllFingerprintSeeds()));
     const nextProxy = parseOptionalProxy(b.proxy, existing?.proxy, clearPassword, allowPrivate);
     const mergedRaw: Record<string, unknown> = {
       ...(existing ?? {}),
@@ -254,12 +253,11 @@ export function buildPresetOrMergedProfile(
       : generateSafeProfileId((cand) => store.hasProfileCaseInsensitive(cand)));
   const name =
     typeof b.name === "string" && b.name.trim().length > 0 ? b.name.trim() : existing?.name ?? id;
-  const takenSeeds = store.getAllFingerprintSeeds();
   const fingerprintSeed =
     existing?.fingerprintSeed ??
     (b.fingerprintSeed !== undefined
       ? Math.trunc(coerceFiniteNumber(b.fingerprintSeed, "fingerprintSeed", 1, 4294967295))
-      : generateUniqueFingerprintSeed(takenSeeds));
+      : generateUniqueFingerprintSeed(store.getAllFingerprintSeeds()));
   const seed =
     existing?.seed ??
     (typeof b.seed === "string" && b.seed.trim().length > 0

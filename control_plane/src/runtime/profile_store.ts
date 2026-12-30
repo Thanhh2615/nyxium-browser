@@ -389,36 +389,47 @@ export class ProfileStore {
 
   getAllFingerprintSeeds(): Set<number> {
     const rows = this.db
-      .query("SELECT json_payload FROM profiles ORDER BY id ASC LIMIT 2000")
-      .all() as Array<{
-      json_payload: string;
-    }>;
-    const parseOpts = { allowPrivateProxyForTesting: this.allowPrivateProxyForTesting };
+      .query(
+        "SELECT json_extract(json_payload, '$.fingerprintSeed') AS fp_seed, id, json_extract(json_payload, '$.seed') AS raw_seed FROM profiles"
+      )
+      .all() as Array<{ fp_seed: unknown; id: string; raw_seed: unknown }>;
     const seeds = new Set<number>();
     for (const row of rows) {
-      const parsed = parseProfilePayload(JSON.parse(row.json_payload), parseOpts);
-      seeds.add(parsed.fingerprintSeed);
+      if (typeof row.fp_seed === "number" && Number.isInteger(row.fp_seed) && row.fp_seed > 0) {
+        seeds.add(row.fp_seed);
+      } else {
+        const parsed = parseProfilePayload(
+          JSON.parse(
+            (this.db.query("SELECT json_payload FROM profiles WHERE id = ?1").get(row.id) as { json_payload: string })
+              .json_payload
+          ),
+          { allowPrivateProxyForTesting: this.allowPrivateProxyForTesting }
+        );
+        seeds.add(parsed.fingerprintSeed);
+      }
     }
     return seeds;
   }
 
   nextCustomNo(): string {
-    const rows = this.db
-      .query("SELECT json_payload FROM profiles ORDER BY id ASC LIMIT 2000")
-      .all() as Array<{
-      json_payload: string;
-    }>;
-    let maxNo = 0;
-    for (const row of rows) {
-      const obj = JSON.parse(row.json_payload) as { customNo?: unknown };
-      if (typeof obj.customNo === "string" && /^\d{1,12}$/.test(obj.customNo)) {
-        const val = Number(obj.customNo);
-        if (Number.isSafeInteger(val) && val > maxNo) {
-          maxNo = val;
-        }
-      }
-    }
+    const row = this.db
+      .query(
+        "SELECT MAX(CAST(json_extract(json_payload, '$.customNo') AS INTEGER)) AS max_no FROM profiles WHERE json_extract(json_payload, '$.customNo') GLOB '[0-9]*' AND LENGTH(json_extract(json_payload, '$.customNo')) <= 12"
+      )
+      .get() as { max_no: number | null } | null;
+    const maxNo =
+      row && typeof row.max_no === "number" && Number.isSafeInteger(row.max_no) && row.max_no > 0
+        ? row.max_no
+        : 0;
     return String(maxNo + 1);
+  }
+
+  countProfiles(opts?: { includeTrashed?: boolean }): number {
+    const whereClause = opts?.includeTrashed ? "" : "WHERE trashed_at IS NULL";
+    const row = this.db
+      .query(`SELECT COUNT(*) AS cnt FROM profiles ${whereClause}`)
+      .get() as { cnt: number } | null;
+    return row?.cnt ?? 0;
   }
 
   upsertProfile(rawPayload: unknown, eventType = "upsert"): NyxiumProfile {
@@ -564,10 +575,14 @@ export class ProfileStore {
     if (safeIds.length === 0 || new Set(safeIds.map((id) => id.toLowerCase())).size !== safeIds.length) {
       throw new Error("Danh sách ID hồ sơ không hợp lệ hoặc bị trùng lặp");
     }
-    const find = this.db.query("SELECT json_payload FROM profiles WHERE id = ?1 AND trashed_at IS NULL");
-    const save = this.db.query("UPDATE profiles SET json_payload = ?1, updated_at = ?2 WHERE id = ?3 AND trashed_at IS NULL");
+    const find = this.db.query(
+      "SELECT json_payload, version FROM profiles WHERE id = ?1 AND trashed_at IS NULL"
+    );
+    const save = this.db.query(
+      "UPDATE profiles SET json_payload = ?1, updated_at = ?2, version = ?3 WHERE id = ?4 AND trashed_at IS NULL"
+    );
     return this.db.transaction(() => {
-      const rows = safeIds.map((id) => find.get(id) as { json_payload: string } | null);
+      const rows = safeIds.map((id) => find.get(id) as { json_payload: string; version: number } | null);
       if (rows.some((row) => row === null)) return null;
       const now = new Date().toISOString();
       const changes = rows.flatMap((row, index) => {
@@ -578,7 +593,15 @@ export class ProfileStore {
           throw new Error(`Stored profile payload for "${id}" is invalid`);
         }
         if (parsed.group === group) return [];
-        return [save.run(JSON.stringify({ ...parsed, group, updatedAt: now }), now, id).changes];
+        const nextVersion = Math.max(1, Number(row.version ?? 1)) + 1;
+        return [
+          save.run(
+            JSON.stringify({ ...parsed, group, updatedAt: now, revision: nextVersion }),
+            now,
+            nextVersion,
+            id
+          ).changes,
+        ];
       });
       return { updated: changes.length, unchanged: safeIds.length - changes.length };
     })();

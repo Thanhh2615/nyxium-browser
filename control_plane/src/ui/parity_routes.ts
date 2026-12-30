@@ -240,6 +240,14 @@ export async function handleParityApiRoute(
     return true;
   }
 
+function safeDecodeSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
   // --- Nested Folders ---
   if (method === "GET" && reqPath === "/api/folders") {
     sendJson(res, 200, {
@@ -258,7 +266,11 @@ export async function handleParityApiRoute(
   }
 
   if (reqPath.startsWith("/api/folders/")) {
-    const folderId = decodeURIComponent(reqPath.slice("/api/folders/".length));
+    const folderId = safeDecodeSegment(reqPath.slice("/api/folders/".length));
+    if (folderId === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in folder ID" } });
+      return true;
+    }
     if (method === "PUT" && folderId && !folderId.includes("/")) {
       const b = asObj(await readJsonBody(req));
       const updated = folders.update(folderId, { name: b.name, parentId: b.parentId, color: b.color });
@@ -334,7 +346,11 @@ export async function handleParityApiRoute(
 
   if (reqPath.startsWith("/api/extensions/")) {
     const segs = reqPath.slice("/api/extensions/".length).split("/").filter(Boolean);
-    const extId = segs[0] ? decodeURIComponent(segs[0]) : "";
+    const extId = segs[0] ? safeDecodeSegment(segs[0]) : "";
+    if (extId === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in extension ID" } });
+      return true;
+    }
     if (segs.length === 1 && method === "PATCH" && extId) {
       const b = asObj(await readJsonBody(req));
       const updated = extensions.setEnabled(extId, Boolean(b.enabled));
@@ -423,7 +439,11 @@ export async function handleParityApiRoute(
 
   if (reqPath.startsWith("/api/scripts/runs/")) {
     const segs = reqPath.slice("/api/scripts/runs/".length).split("/").filter(Boolean);
-    const runId = segs[0] ? decodeURIComponent(segs[0]) : "";
+    const runId = segs[0] ? safeDecodeSegment(segs[0]) : "";
+    if (runId === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in run ID" } });
+      return true;
+    }
     const sub = segs[1] ?? "";
     if (segs.length === 2 && sub === "log" && method === "GET" && runId) {
       const offsetRaw = Number(parsedUrl.searchParams.get("offset") ?? "0");
@@ -439,7 +459,11 @@ export async function handleParityApiRoute(
   }
 
   if (reqPath.startsWith("/api/scripts/")) {
-    const scriptId = decodeURIComponent(reqPath.slice("/api/scripts/".length));
+    const scriptId = safeDecodeSegment(reqPath.slice("/api/scripts/".length));
+    if (scriptId === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in script ID" } });
+      return true;
+    }
     if (scriptId && !scriptId.includes("/")) {
       if (method === "GET") {
         sendJson(res, 200, scripts.getScript(scriptId));
@@ -475,7 +499,11 @@ export async function handleParityApiRoute(
   }
 
   if (reqPath.startsWith("/api/schedules/")) {
-    const scheduleId = decodeURIComponent(reqPath.slice("/api/schedules/".length));
+    const scheduleId = safeDecodeSegment(reqPath.slice("/api/schedules/".length));
+    if (scheduleId === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in schedule ID" } });
+      return true;
+    }
     if (method === "DELETE" && scheduleId && !scheduleId.includes("/")) {
       const deleted = scheduler.delete(scheduleId);
       if (!deleted) {
@@ -540,7 +568,11 @@ export async function handleParityApiRoute(
   }
 
   if (reqPath.startsWith("/api/agent/secrets/")) {
-    const name = decodeURIComponent(reqPath.slice("/api/agent/secrets/".length));
+    const name = safeDecodeSegment(reqPath.slice("/api/agent/secrets/".length));
+    if (name === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in secret name" } });
+      return true;
+    }
     if (method === "DELETE" && name && !name.includes("/")) {
       const deleted = agentSecrets.delete(name);
       if (!deleted) {
@@ -823,7 +855,11 @@ export async function handleParityApiRoute(
   }
 
   if (reqPath.startsWith("/api/settings/api-keys/")) {
-    const id = decodeURIComponent(reqPath.slice("/api/settings/api-keys/".length));
+    const id = safeDecodeSegment(reqPath.slice("/api/settings/api-keys/".length));
+    if (id === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in API key ID" } });
+      return true;
+    }
     if (method === "DELETE" && id && !id.includes("/")) {
       const revoked = apiKeys.revoke(id);
       if (!revoked) {
@@ -862,7 +898,11 @@ export async function handleParityApiRoute(
   }
 
   if (reqPath.startsWith("/api/team/members/")) {
-    const id = decodeURIComponent(reqPath.slice("/api/team/members/".length));
+    const id = safeDecodeSegment(reqPath.slice("/api/team/members/".length));
+    if (id === null) {
+      sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in member ID" } });
+      return true;
+    }
     if (id && !id.includes("/")) {
       if (method === "PUT") {
         const b = asObj(await readJsonBody(req));
@@ -913,7 +953,11 @@ export async function handleParityApiRoute(
   if (reqPath.startsWith("/api/profiles/")) {
     const segs = reqPath.slice("/api/profiles/".length).split("/").filter(Boolean);
     if (segs.length === 2 && segs[0]) {
-      const profileId = decodeURIComponent(segs[0]);
+      const profileId = safeDecodeSegment(segs[0]);
+      if (profileId === null) {
+        sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "Invalid URL encoding in profile ID" } });
+        return true;
+      }
       const action = segs[1];
 
       if (method === "GET" && action === "totp") {

@@ -968,7 +968,9 @@ namespace NyxiumManager
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = uri.AbsoluteUri;
                 psi.UseShellExecute = true;
-                Process.Start(psi);
+                using (Process launched = Process.Start(psi))
+                {
+                }
             }
             catch
             {
@@ -1309,15 +1311,20 @@ namespace NyxiumManager
 
             try
             {
-                if (ownedSidecar == null || ownedSidecar.HasExited)
+                if (ownedSidecar == null)
                 {
                     return;
                 }
-                int activeProfiles = forceShutdownSidecarOnClose ? 0 : QueryRunningProfilesCount();
-                if (activeProfiles == 0)
+                if (!ownedSidecar.HasExited)
                 {
-                    ownedSidecar.Kill();
+                    int activeProfiles = forceShutdownSidecarOnClose ? 0 : QueryRunningProfilesCount();
+                    if (activeProfiles == 0)
+                    {
+                        ownedSidecar.Kill();
+                    }
                 }
+                ownedSidecar.Dispose();
+                ownedSidecar = null;
             }
             catch
             {
@@ -1487,6 +1494,10 @@ namespace NyxiumManager
             psi.EnvironmentVariables["NYXIUM_MANAGER_EXE"] = Application.ExecutablePath;
             psi.EnvironmentVariables["NYXIUM_MANAGER_PID"] = Process.GetCurrentProcess().Id.ToString();
 
+            if (IsDisposed || explicitQuit)
+            {
+                return false;
+            }
             ownedSidecar = Process.Start(psi);
 
             for (int i = 0; i < 60; i += 1)
