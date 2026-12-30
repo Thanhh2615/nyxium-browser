@@ -294,18 +294,20 @@ declare module "node:net" {
     export class Socket {
       readonly destroyed: boolean;
       on(event: "data", listener: (chunk: Buffer) => void): this;
-      on(event: "close", listener: () => void): this;
+      on(event: "close", listener: (hadError?: boolean) => void): this;
+      on(event: "end", listener: () => void): this;
       on(event: "error", listener: (err: Error) => void): this;
-      once(event: "connect" | "secureConnect" | "close", listener: () => void): this;
+      once(event: "connect" | "secureConnect" | "close" | "end", listener: () => void): this;
       once(event: "data", listener: (chunk: Buffer) => void): this;
       once(event: "error", listener: (err: Error) => void): this;
+      off(event: "connect" | "secureConnect" | "close" | "end", listener: () => void): this;
       off(event: "data", listener: (chunk: Buffer) => void): this;
-      off(event: "close", listener: () => void): this;
       off(event: "error", listener: (err: Error) => void): this;
       write(data: string | Uint8Array): boolean;
       end(data?: string | Uint8Array): this;
       destroy(err?: Error): this;
       setNoDelay(noDelay?: boolean): this;
+      setKeepAlive(enable?: boolean, initialDelay?: number): this;
       pause(): this;
       resume(): this;
       unshift?(chunk: Uint8Array): void;

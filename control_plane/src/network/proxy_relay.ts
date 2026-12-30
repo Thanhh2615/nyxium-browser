@@ -5,6 +5,7 @@ import tls from "node:tls";
 import type { UpstreamProxy } from "../config/profile_schema";
 import type { AdBlockFilterState, BlockedDomainEvent } from "./adblock_filter";
 import {
+  shouldBypassTlsFragment,
   splitTlsClientHello,
   writeFragmentedChunks,
   type IspBypassSnapshot,
@@ -349,9 +350,26 @@ async function openHttpConnectTunnel(
   try {
     await new Promise<void>((resolve, reject) => {
       const readyEvent = upstream.protocol === "https" ? "secureConnect" : "connect";
-      sock.once(readyEvent, () => resolve());
-      sock.once("error", reject);
-      sock.once("close", () => reject(new Error("Upstream HTTP/HTTPS proxy closed before connect")));
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Upstream HTTP/HTTPS proxy closed before connect"));
+      };
+      const cleanup = () => {
+        sock.off(readyEvent, onReady);
+        sock.off("error", onErr);
+        sock.off("close", onClose);
+      };
+      sock.once(readyEvent, onReady);
+      sock.once("error", onErr);
+      sock.once("close", onClose);
     });
 
     const hostHeader = targetHost.includes(":") ? `[${targetHost}]:${targetPort}` : `${targetHost}:${targetPort}`;
@@ -368,6 +386,7 @@ async function openHttpConnectTunnel(
     const acc = await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
       let totalBytes = 0;
+      let tailProbe = "";
       const onData = (c: Buffer) => {
         totalBytes += c.length;
         if (totalBytes > MAX_HEADER_BYTES) {
@@ -376,12 +395,13 @@ async function openHttpConnectTunnel(
           return;
         }
         chunks.push(c);
-        const joined = Buffer.concat(chunks);
-        const idx = joined.indexOf("\r\n\r\n");
-        if (idx !== -1) {
+        const searchWindow = tailProbe + c.toString("latin1");
+        if (searchWindow.includes("\r\n\r\n")) {
           cleanup();
-          resolve(joined);
+          resolve(chunks.length === 1 ? c : Buffer.concat(chunks));
+          return;
         }
+        tailProbe = searchWindow.slice(-3);
       };
       const onErr = (e: Error) => {
         cleanup();
@@ -447,9 +467,26 @@ async function openDirectTunnel(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      sock.once("connect", () => resolve());
-      sock.once("error", reject);
-      sock.once("close", () => reject(new Error("Direct target socket closed before connect")));
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Direct target socket closed before connect"));
+      };
+      const cleanup = () => {
+        sock.off("connect", onReady);
+        sock.off("error", onErr);
+        sock.off("close", onClose);
+      };
+      sock.once("connect", onReady);
+      sock.once("error", onErr);
+      sock.once("close", onClose);
     });
     handshakeDone = true;
     return { sock, remainder: Buffer.alloc(0) };
@@ -541,6 +578,7 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
       : DEFAULT_TUNNEL_IDLE_TIMEOUT_MS;
 
   const sockets = new Set<net.Socket>();
+  const cnameCache = new Map<string, { cnames: string[]; expiresAt: number }>();
   const listenHost = opts.loopbackHost ?? "127.0.0.1";
   let cnameBlockedCount = 0;
   let strippedUrlsCount = 0;
@@ -573,99 +611,153 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
 
     let headBuf = Buffer.alloc(0);
     const onHead = async (chunk: Buffer) => {
-      if (headBuf.length + chunk.length > MAX_HEADER_BYTES) {
+      try {
+        if (headBuf.length + chunk.length > MAX_HEADER_BYTES) {
+          client.off("data", onHead);
+          client.end("HTTP/1.1 431 Request Header Fields Too Large\r\n\r\n");
+          client.destroy();
+          return;
+        }
+        headBuf = Buffer.concat([headBuf, chunk]);
+        const idx = headBuf.indexOf("\r\n\r\n");
+        if (idx === -1) return;
         client.off("data", onHead);
-        client.end("HTTP/1.1 431 Request Header Fields Too Large\r\n\r\n");
-        client.destroy();
-        return;
-      }
-      headBuf = Buffer.concat([headBuf, chunk]);
-      const idx = headBuf.indexOf("\r\n\r\n");
-      if (idx === -1) return;
-      client.off("data", onHead);
 
-      const reqHead = headBuf.subarray(0, idx).toString("utf8");
-      const tail = headBuf.subarray(idx + 4);
-      const headerLines = reqHead.split("\r\n");
-      const firstLine = headerLines[0] ?? "";
+        const reqHead = headBuf.subarray(0, idx).toString("utf8");
+        const tail = headBuf.subarray(idx + 4);
+        const headerLines = reqHead.split("\r\n");
+        const firstLine = headerLines[0] ?? "";
 
-      if (opts.localAuth && !isAuthorizedLocalClient(headerLines.slice(1), opts.localAuth)) {
-        client.end(
-          'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="Nyxium"\r\nConnection: close\r\n\r\n'
-        );
-        return;
-      }
-
-      const [methodRaw, authorityOrUrl, httpVersion] = firstLine.split(" ");
-      const method = methodRaw ?? "";
-
-      let isConnect = false;
-      let targetHost = "";
-      let targetPort = 80;
-      let rewrittenPlainReq: Buffer | undefined;
-
-      if (method === "CONNECT") {
-        const parsedAuth = authorityOrUrl ? parseConnectAuthority(authorityOrUrl) : null;
-        if (!parsedAuth) {
-          client.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+        if (opts.localAuth && !isAuthorizedLocalClient(headerLines.slice(1), opts.localAuth)) {
+          client.end(
+            'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="Nyxium"\r\nConnection: close\r\n\r\n'
+          );
           return;
         }
-        isConnect = true;
-        targetHost = parsedAuth.host;
-        targetPort = parsedAuth.port;
-      } else if (PLAIN_HTTP_METHODS.has(method) && authorityOrUrl) {
-        let parsedUrl: URL;
-        try {
-          parsedUrl = new URL(authorityOrUrl);
-        } catch {
-          client.end("HTTP/1.1 405 Method Not Allowed\r\n\r\n");
-          return;
-        }
-        if (parsedUrl.protocol.toLowerCase() !== "http:") {
-          client.end("HTTP/1.1 405 Method Not Allowed\r\n\r\n");
-          return;
-        }
-        targetHost = parsedUrl.hostname.replace(/^\[|\]$/g, "");
-        targetPort = parsedUrl.port.length > 0 ? Number(parsedUrl.port) : 80;
-        let effectiveUrl = parsedUrl;
-        if (stripTrackingPolicy) {
-          const sanitized = sanitizeNavigationUrl(parsedUrl.toString());
-          if (sanitized.strippedCount > 0) {
-            strippedUrlsCount += 1;
-            effectiveUrl = new URL(sanitized.url);
+
+        const [methodRaw, authorityOrUrl, httpVersion] = firstLine.split(" ");
+        const method = methodRaw ?? "";
+
+        let isConnect = false;
+        let targetHost = "";
+        let targetPort = 80;
+        let rewrittenPlainReq: Buffer | undefined;
+
+        if (method === "CONNECT") {
+          const parsedAuth = authorityOrUrl ? parseConnectAuthority(authorityOrUrl) : null;
+          if (!parsedAuth) {
+            client.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+            return;
           }
-        }
-        rewrittenPlainReq = rewritePlainHttpRequest(
-          method,
-          effectiveUrl,
-          httpVersion ?? "HTTP/1.1",
-          headerLines.slice(1)
-        );
-      } else {
-        client.end("HTTP/1.1 405 Method Not Allowed\r\n\r\n");
-        return;
-      }
-
-      if (opts.adBlock?.shouldBlock(targetHost)) {
-        client.end(
-          "HTTP/1.1 403 Forbidden\r\nX-Nyxium-Blocked: adblock\r\nConnection: close\r\n\r\n"
-        );
-        return;
-      }
-
-      const useDoh = upstreamCfg === "direct" && Boolean(opts.ispBypass?.isDohEnabled());
-      const cnameUncloakActive =
-        cnameUncloakPolicy ?? opts.adBlock?.isCnameUncloakEnabled() ?? true;
-      let dohDetailed: { ips: string[]; cnames: string[] } | undefined;
-      if (useDoh && opts.ispBypass && net.isIP(targetHost) === 0) {
-        try {
-          dohDetailed = await opts.ispBypass.resolveHostDetailed(targetHost, opts.dnsLookup);
-        } catch {
-          client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+          isConnect = true;
+          targetHost = parsedAuth.host;
+          targetPort = parsedAuth.port;
+        } else if (PLAIN_HTTP_METHODS.has(method) && authorityOrUrl) {
+          let parsedUrl: URL;
+          try {
+            parsedUrl = new URL(authorityOrUrl);
+          } catch {
+            client.end("HTTP/1.1 405 Method Not Allowed\r\n\r\n");
+            return;
+          }
+          if (parsedUrl.protocol.toLowerCase() !== "http:") {
+            client.end("HTTP/1.1 405 Method Not Allowed\r\n\r\n");
+            return;
+          }
+          targetHost = parsedUrl.hostname.replace(/^\[|\]$/g, "");
+          targetPort = parsedUrl.port.length > 0 ? Number(parsedUrl.port) : 80;
+          let effectiveUrl = parsedUrl;
+          if (stripTrackingPolicy) {
+            const sanitized = sanitizeNavigationUrl(parsedUrl.toString());
+            if (sanitized.strippedCount > 0) {
+              strippedUrlsCount += 1;
+              effectiveUrl = new URL(sanitized.url);
+            }
+          }
+          rewrittenPlainReq = rewritePlainHttpRequest(
+            method,
+            effectiveUrl,
+            httpVersion ?? "HTTP/1.1",
+            headerLines.slice(1)
+          );
+        } else {
+          client.end("HTTP/1.1 405 Method Not Allowed\r\n\r\n");
           return;
         }
-        if (cnameUncloakActive && opts.adBlock) {
-          for (const cname of dohDetailed.cnames) {
+
+        if (opts.adBlock?.shouldBlock(targetHost)) {
+          client.end(
+            "HTTP/1.1 403 Forbidden\r\nX-Nyxium-Blocked: adblock\r\nConnection: close\r\n\r\n"
+          );
+          return;
+        }
+
+        const useDoh = upstreamCfg === "direct" && Boolean(opts.ispBypass?.isDohEnabled());
+        const cnameUncloakActive =
+          cnameUncloakPolicy ?? opts.adBlock?.isCnameUncloakEnabled() ?? true;
+        let dohDetailed: { ips: string[]; cnames: string[] } | undefined;
+        let dohFailed = false;
+        if (useDoh && opts.ispBypass && net.isIP(targetHost) === 0) {
+          try {
+            dohDetailed = await opts.ispBypass.resolveHostDetailed(targetHost, opts.dnsLookup);
+          } catch {
+            dohFailed = true;
+          }
+          if (clientClosed || client.destroyed) return;
+          if (!dohFailed && dohDetailed && cnameUncloakActive && opts.adBlock) {
+            for (const cname of dohDetailed.cnames) {
+              if (opts.adBlock.shouldBlock(cname)) {
+                cnameBlockedCount += 1;
+                client.end(
+                  "HTTP/1.1 403 Forbidden\r\nX-Nyxium-Blocked: cname-cloaking\r\nConnection: close\r\n\r\n"
+                );
+                return;
+              }
+            }
+          }
+          if (!dohFailed && (!dohDetailed || dohDetailed.ips.length === 0)) {
+            dohFailed = true;
+            dohDetailed = undefined;
+          }
+        } else if (
+          upstreamCfg === "direct" &&
+          cnameUncloakActive &&
+          opts.adBlock?.getSnapshot().enabled &&
+          net.isIP(targetHost) === 0
+        ) {
+          // Direct-only CNAME fallback when DoH is off; never run host DNS lookups when proxied.
+          const cnameKey = targetHost.toLowerCase();
+          const now = Date.now();
+          const cachedCnames = cnameCache.get(cnameKey);
+          let directCnames: string[];
+          if (cachedCnames && cachedCnames.expiresAt > now) {
+            directCnames = cachedCnames.cnames;
+          } else {
+            if (cachedCnames) cnameCache.delete(cnameKey);
+            const resolveCnames = opts.cnameLookup ?? ((h: string) => dns.resolveCname(h));
+            let cnameTimer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              directCnames = await Promise.race([
+                resolveCnames(targetHost),
+                new Promise<string[]>((resolve) => {
+                  cnameTimer = setTimeout(() => resolve([]), Math.min(handshakeTimeoutMs, 3000));
+                }),
+              ]);
+            } catch {
+              directCnames = [];
+            } finally {
+              if (cnameTimer !== undefined) clearTimeout(cnameTimer);
+            }
+            if (cnameCache.size >= 512) {
+              const oldest = cnameCache.keys().next().value;
+              if (typeof oldest === "string") cnameCache.delete(oldest);
+            }
+            cnameCache.set(cnameKey, { cnames: directCnames, expiresAt: Date.now() + 60_000 });
+          }
+          if (clientClosed || client.destroyed) {
+            return;
+          }
+          for (const cname of directCnames) {
             if (opts.adBlock.shouldBlock(cname)) {
               cnameBlockedCount += 1;
               client.end(
@@ -675,63 +767,34 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
             }
           }
         }
-        if (dohDetailed.ips.length === 0) {
-          client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+
+        const effectiveDnsLookup: SsrfValidationOptions["dnsLookup"] =
+          useDoh && dohDetailed ? async () => dohDetailed.ips : opts.dnsLookup;
+
+        const urlHost = targetHost.includes(":") ? `[${targetHost}]` : targetHost;
+        const scheme = isConnect ? "https" : "http";
+        // Upstream proxy resolves targetHost remotely; skip local host DNS to prevent ISP DNS leaks.
+        const ssrf = await validateDestinationUrl(`${scheme}://${urlHost}:${targetPort}/`, {
+          allowPrivate: Boolean(opts.allowPrivateTargetForTesting),
+          skipDnsResolution: upstreamCfg !== "direct",
+          dnsLookup: effectiveDnsLookup,
+        });
+        if (clientClosed || client.destroyed) return;
+        if (!ssrf.allowed) {
+          const isTransientDns =
+            dohFailed ||
+            ssrf.reason === "ssrf_dns_lookup_failed" ||
+            ssrf.reason === "ssrf_dns_lookup_empty";
+          client.end(
+            isTransientDns
+              ? "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"
+              : "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"
+          );
           return;
         }
-      } else if (
-        upstreamCfg === "direct" &&
-        cnameUncloakActive &&
-        opts.adBlock?.getSnapshot().enabled &&
-        net.isIP(targetHost) === 0
-      ) {
-        // Direct-only CNAME fallback when DoH is off; never run host DNS lookups when proxied.
-        const resolveCnames = opts.cnameLookup ?? ((h: string) => dns.resolveCname(h));
-        let directCnames: string[] = [];
-        let cnameTimer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          directCnames = await Promise.race([
-            resolveCnames(targetHost),
-            new Promise<string[]>((resolve) => {
-              cnameTimer = setTimeout(() => resolve([]), Math.min(handshakeTimeoutMs, 3000));
-            }),
-          ]);
-        } catch {
-          directCnames = [];
-        } finally {
-          if (cnameTimer !== undefined) clearTimeout(cnameTimer);
-        }
-        if (clientClosed || client.destroyed) {
-          return;
-        }
-        for (const cname of directCnames) {
-          if (opts.adBlock.shouldBlock(cname)) {
-            cnameBlockedCount += 1;
-            client.end(
-              "HTTP/1.1 403 Forbidden\r\nX-Nyxium-Blocked: cname-cloaking\r\nConnection: close\r\n\r\n"
-            );
-            return;
-          }
-        }
-      }
 
-      const effectiveDnsLookup: SsrfValidationOptions["dnsLookup"] =
-        useDoh && dohDetailed ? async () => dohDetailed.ips : opts.dnsLookup;
+        const directResolvedIps = ssrf.resolvedIps ?? dohDetailed?.ips;
 
-      const urlHost = targetHost.includes(":") ? `[${targetHost}]` : targetHost;
-      const scheme = isConnect ? "https" : "http";
-      const ssrf = await validateDestinationUrl(`${scheme}://${urlHost}:${targetPort}/`, {
-        allowPrivate: Boolean(opts.allowPrivateTargetForTesting),
-        dnsLookup: effectiveDnsLookup,
-      });
-      if (!ssrf.allowed) {
-        client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
-        return;
-      }
-
-      const directResolvedIps = ssrf.resolvedIps ?? dohDetailed?.ips;
-
-      try {
         let tunnel: { sock: net.Socket; remainder: Buffer };
         if (upstreamCfg === "direct") {
           const directLookup = createPinnedLookup(directResolvedIps ?? []);
@@ -773,16 +836,37 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
         const activeUpstream = tunnel.sock;
         upstreamSock = activeUpstream;
         tunnelEstablished = true;
+        client.setNoDelay(true);
+        client.setKeepAlive(true, 30_000);
+        activeUpstream.setNoDelay(true);
+        activeUpstream.setKeepAlive(true, 30_000);
         client.setTimeout(tunnelIdleTimeoutMs, () => client.destroy());
         activeUpstream.setTimeout(tunnelIdleTimeoutMs, () => activeUpstream.destroy());
-        activeUpstream.on("close", () => client.destroy());
+        activeUpstream.on("end", () => {
+          if (!client.destroyed) client.end();
+        });
+        client.on("end", () => {
+          if (!activeUpstream.destroyed) activeUpstream.end();
+        });
+        activeUpstream.on("close", (hadError) => {
+          if (hadError) {
+            client.destroy();
+          } else if (!client.destroyed) {
+            client.end();
+          }
+        });
         activeUpstream.on("error", () => client.destroy());
 
         if (isConnect) {
           client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
           if (tunnel.remainder.length > 0) client.write(tunnel.remainder);
           const bypass = opts.ispBypass;
-          if (upstreamCfg === "direct" && bypass && bypass.isTlsFragmentEnabled()) {
+          if (
+            upstreamCfg === "direct" &&
+            bypass &&
+            bypass.isTlsFragmentEnabled() &&
+            !shouldBypassTlsFragment(targetHost)
+          ) {
             const forwardFirstPayload = async (firstPayload: Buffer) => {
               const parts = splitTlsClientHello(firstPayload, bypass.getFragmentSize());
               if (parts.length > 1) {
@@ -805,7 +889,9 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
               await forwardFirstPayload(tail);
             } else {
               client.once("data", (firstChunk) => {
-                void forwardFirstPayload(firstChunk);
+                void forwardFirstPayload(firstChunk).catch(() => {
+                  if (!client.destroyed) client.destroy();
+                });
               });
             }
             return;

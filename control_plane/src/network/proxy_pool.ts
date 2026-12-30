@@ -523,7 +523,3 @@ export class ProxyPoolStore {
     return { profile: saved, geo };
   }
 }
-
-export function isValidLoopbackIp(ip: string): boolean {
-  return net.isIP(ip) !== 0;
-}

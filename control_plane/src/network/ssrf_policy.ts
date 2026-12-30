@@ -4,6 +4,7 @@ import net from "node:net";
 export interface SsrfValidationOptions {
   allowPrivate?: boolean | undefined;
   allowFile?: boolean | undefined;
+  skipDnsResolution?: boolean | undefined;
   dnsLookup?: ((host: string) => Promise<string[]>) | undefined;
 }
 
@@ -296,27 +297,29 @@ export async function validateDestinationUrl(
     if (isLocalhostName(bare) || isForbiddenIp(bare)) {
       return { allowed: false, reason: "ssrf_forbidden_host", host: bare, port };
     }
-    const lookupFn =
-      opts.dnsLookup ??
-      (net.isIP(bare) !== 0
-        ? async (h: string) => [h]
-        : async (h: string) => {
-            const recs = await dns.lookup(h, { all: true });
-            return recs.map((r) => r.address);
-          });
-    try {
-      const ips = await lookupFn(bare);
-      if (ips.length === 0) {
-        return { allowed: false, reason: "ssrf_dns_lookup_empty", host: bare, port };
-      }
-      for (const ip of ips) {
-        if (ip.length === 0 || isForbiddenIp(ip) || isLocalhostName(ip)) {
-          return { allowed: false, reason: "ssrf_forbidden_dns_ip", host: bare, port };
+    if (net.isIP(bare) !== 0) {
+      resolvedIps = [bare];
+    } else if (!opts.skipDnsResolution) {
+      const lookupFn =
+        opts.dnsLookup ??
+        (async (h: string) => {
+          const recs = await dns.lookup(h, { all: true });
+          return recs.map((r) => r.address);
+        });
+      try {
+        const ips = await lookupFn(bare);
+        if (ips.length === 0) {
+          return { allowed: false, reason: "ssrf_dns_lookup_empty", host: bare, port };
         }
+        for (const ip of ips) {
+          if (ip.length === 0 || isForbiddenIp(ip) || isLocalhostName(ip)) {
+            return { allowed: false, reason: "ssrf_forbidden_dns_ip", host: bare, port };
+          }
+        }
+        resolvedIps = [...ips];
+      } catch {
+        return { allowed: false, reason: "ssrf_dns_lookup_failed", host: bare, port };
       }
-      resolvedIps = [...ips];
-    } catch {
-      return { allowed: false, reason: "ssrf_dns_lookup_failed", host: bare, port };
     }
   } else if (net.isIP(bare) !== 0) {
     resolvedIps = [bare];

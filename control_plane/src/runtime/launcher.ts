@@ -4,7 +4,7 @@ import { resolveSafeProfileDir } from "../config/profile_id";
 import type { NyxiumProfile } from "../config/profile_schema";
 import { createMulberry32 } from "../fingerprint/real_variation";
 import { resolveScreenGeometry } from "../fingerprint/screen_geometry";
-import { resolveDohEndpointUrl } from "../network/isp_bypass";
+import { DIRECT_RELAY_TRUSTED_BYPASS_PATTERNS, resolveDohEndpointUrl } from "../network/isp_bypass";
 
 export const HELPER_ENV_ALLOWLIST = [
   "APPDATA",
@@ -247,7 +247,11 @@ export function buildNyxiumLaunchSpec(
     const validatedRelayUrl = validateLoopbackRelayUrl(opts.proxyRelayUrl);
     proxyRelayPort = Number(new URL(validatedRelayUrl).port);
     args.push(`--proxy-server=${validatedRelayUrl}`);
-    args.push("--proxy-bypass-list=127.0.0.1;localhost;[::1]");
+    const bypassList =
+      profile.proxy === undefined
+        ? `127.0.0.1;localhost;[::1];${DIRECT_RELAY_TRUSTED_BYPASS_PATTERNS.join(";")}`
+        : "127.0.0.1;localhost;[::1]";
+    args.push(`--proxy-bypass-list=${bypassList}`);
   }
   if (opts.automationPort !== undefined && opts.automationToken !== undefined) {
     args.push(

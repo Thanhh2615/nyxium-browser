@@ -11,12 +11,52 @@ export const DOH_PROVIDER_URLS: Readonly<Record<Exclude<DohMode, "off" | "custom
 
 const MAX_DNS_CACHE_ENTRIES = 512;
 const DNS_CACHE_TTL_MS = 60_000;
+const MIN_DNS_CACHE_TTL_MS = 30_000;
+const MAX_DNS_CACHE_TTL_MS = 300_000;
 const MAX_DNS_COMPRESSION_JUMPS = 64;
 const MAX_DNS_LABELS = 128;
+
+/**
+ * Major non-censored global origins where synthetic 2-byte TLS ClientHello
+ * fragmentation or local HTTP/1.1 proxy downgrade degrades HTTP/3 QUIC and
+ * elevates anti-bot risk scores. Never bypassed when an upstream proxy is set.
+ */
+export const TLS_FRAGMENT_BYPASS_DOMAINS: readonly string[] = [
+  "google.com",
+  "gstatic.com",
+  "googleapis.com",
+  "googleusercontent.com",
+  "googlevideo.com",
+  "youtube.com",
+  "ytimg.com",
+  "cloudflare.com",
+  "recaptcha.net",
+  "apple.com",
+  "icloud.com",
+  "microsoft.com",
+  "live.com",
+  "github.com",
+  "githubusercontent.com",
+];
+
+export const DIRECT_RELAY_TRUSTED_BYPASS_PATTERNS: readonly string[] =
+  TLS_FRAGMENT_BYPASS_DOMAINS.flatMap((domain) => [domain, `*.${domain}`]);
+
+export function shouldBypassTlsFragment(host: string): boolean {
+  const clean = host.trim().replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (clean.length === 0 || net.isIP(clean) !== 0) return false;
+  for (const domain of TLS_FRAGMENT_BYPASS_DOMAINS) {
+    if (clean === domain || clean.endsWith(`.${domain}`)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface DnsResolutionResult {
   ips: string[];
   cnames: string[];
+  minTtlSeconds?: number | undefined;
 }
 
 export interface IspBypassConfig {
@@ -180,6 +220,7 @@ export function parseDnsWireResponse(packet: Buffer): DnsResolutionResult {
   const seenIps = new Set<string>();
   const cnames: string[] = [];
   const seenCnames = new Set<string>();
+  let minTtlSeconds: number | undefined;
 
   for (let a = 0; a < ancount; a += 1) {
     const rrName = decodeDnsName(packet, pos);
@@ -189,6 +230,7 @@ export function parseDnsWireResponse(packet: Buffer): DnsResolutionResult {
     pos = rrName.nextOffset;
     const rrType = packet.readUInt16BE(pos);
     const rrClass = packet.readUInt16BE(pos + 2);
+    const rrTtl = packet.readUInt32BE(pos + 4);
     const rdLength = packet.readUInt16BE(pos + 8);
     const rdataStart = pos + 10;
     const rdataEnd = rdataStart + rdLength;
@@ -207,12 +249,18 @@ export function parseDnsWireResponse(packet: Buffer): DnsResolutionResult {
           seenIps.add(ipv4);
           ips.push(ipv4);
         }
+        if (rrTtl > 0) {
+          minTtlSeconds = minTtlSeconds === undefined ? rrTtl : Math.min(minTtlSeconds, rrTtl);
+        }
       }
     } else if (rrClass === 1 && rrType === 28 && rdLength === 16) {
       const ipv6 = formatIpv6Bytes(packet.subarray(rdataStart, rdataEnd));
       if (net.isIPv6(ipv6) && !seenIps.has(ipv6)) {
         seenIps.add(ipv6);
         ips.push(ipv6);
+      }
+      if (rrTtl > 0) {
+        minTtlSeconds = minTtlSeconds === undefined ? rrTtl : Math.min(minTtlSeconds, rrTtl);
       }
     } else if (rrClass === 1 && rrType === 5) {
       const decodedCname = decodeDnsName(packet, rdataStart);
@@ -224,11 +272,18 @@ export function parseDnsWireResponse(packet: Buffer): DnsResolutionResult {
         seenCnames.add(normalized);
         cnames.push(normalized);
       }
+      if (rrTtl > 0) {
+        minTtlSeconds = minTtlSeconds === undefined ? rrTtl : Math.min(minTtlSeconds, rrTtl);
+      }
     }
     pos = rdataEnd;
   }
 
-  return { ips, cnames };
+  return {
+    ips,
+    cnames,
+    ...(minTtlSeconds !== undefined ? { minTtlSeconds } : {}),
+  };
 }
 
 export function parseDnsWireResponseIps(packet: Buffer): string[] {
@@ -245,16 +300,21 @@ export function parseDnsJsonResponse(payload: unknown): DnsResolutionResult {
   const seenIps = new Set<string>();
   const cnames: string[] = [];
   const seenCnames = new Set<string>();
+  let minTtlSeconds: number | undefined;
 
   for (const item of answer) {
     if (typeof item !== "object" || item === null) continue;
-    const rec = item as { type?: unknown; data?: unknown };
+    const rec = item as { type?: unknown; data?: unknown; TTL?: unknown };
     if (typeof rec.data !== "string") continue;
+    const recTtl = typeof rec.TTL === "number" && Number.isFinite(rec.TTL) && rec.TTL > 0 ? Math.trunc(rec.TTL) : undefined;
     if (rec.type === 1 || rec.type === 28) {
       const candidate = rec.data.trim();
       if (net.isIP(candidate) !== 0 && !seenIps.has(candidate)) {
         seenIps.add(candidate);
         ips.push(candidate);
+      }
+      if (recTtl !== undefined) {
+        minTtlSeconds = minTtlSeconds === undefined ? recTtl : Math.min(minTtlSeconds, recTtl);
       }
     } else if (rec.type === 5) {
       const candidate = rec.data.trim().replace(/\.+$/, "").toLowerCase();
@@ -262,13 +322,16 @@ export function parseDnsJsonResponse(payload: unknown): DnsResolutionResult {
         seenCnames.add(candidate);
         cnames.push(candidate);
       }
+      if (recTtl !== undefined) {
+        minTtlSeconds = minTtlSeconds === undefined ? recTtl : Math.min(minTtlSeconds, recTtl);
+      }
     }
   }
-  return { ips, cnames };
-}
-
-export function parseDnsJsonResponseIps(payload: unknown): string[] {
-  return parseDnsJsonResponse(payload).ips;
+  return {
+    ips,
+    cnames,
+    ...(minTtlSeconds !== undefined ? { minTtlSeconds } : {}),
+  };
 }
 
 async function queryDohRecordDetailed(
@@ -387,6 +450,7 @@ export class IspBypassState {
     string,
     { ips: string[]; cnames: string[]; expiresAt: number }
   >();
+  private readonly inFlight = new Map<string, Promise<DnsResolutionResult>>();
 
   constructor(
     cfg: IspBypassConfig & { fetchImpl?: typeof fetch | undefined } = {
@@ -458,37 +522,50 @@ export class IspBypassState {
     const cacheKey = `${endpoint}|${bare.toLowerCase()}`;
     const now = Date.now();
     const cached = this.dnsCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      this.dohCacheHits += 1;
-      return { ips: [...cached.ips], cnames: [...cached.cnames] };
-    }
-
-    const detailed = await resolveHostViaDohDetailed(bare, endpoint, { fetchImpl: this.fetchImpl });
-    this.dohQueries += 1;
-
-    if (detailed.ips.length > 0 || detailed.cnames.length > 0) {
-      if (this.dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
-        const oldestKey = this.dnsCache.keys().next().value;
-        if (typeof oldestKey === "string") {
-          this.dnsCache.delete(oldestKey);
-        }
+    if (cached) {
+      if (cached.expiresAt > now) {
+        this.dohCacheHits += 1;
+        return { ips: [...cached.ips], cnames: [...cached.cnames] };
       }
-      this.dnsCache.set(cacheKey, {
-        ips: [...detailed.ips],
-        cnames: [...detailed.cnames],
-        expiresAt: now + DNS_CACHE_TTL_MS,
-      });
+      this.dnsCache.delete(cacheKey);
     }
-    return detailed;
-  }
 
-  createDnsLookup(
-    fallback?: (host: string) => Promise<string[]>
-  ): (host: string) => Promise<string[]> {
-    return async (host: string): Promise<string[]> => {
-      const detailed = await this.resolveHostDetailed(host, fallback);
-      return detailed.ips;
-    };
+    const pending = this.inFlight.get(cacheKey);
+    if (pending) {
+      const shared = await pending;
+      return { ips: [...shared.ips], cnames: [...shared.cnames] };
+    }
+
+    const queryPromise = (async (): Promise<DnsResolutionResult> => {
+      const detailed = await resolveHostViaDohDetailed(bare, endpoint, { fetchImpl: this.fetchImpl });
+      this.dohQueries += 1;
+      if (detailed.ips.length > 0 || detailed.cnames.length > 0) {
+        if (this.dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+          const oldestKey = this.dnsCache.keys().next().value;
+          if (typeof oldestKey === "string") {
+            this.dnsCache.delete(oldestKey);
+          }
+        }
+        const ttlMs =
+          detailed.minTtlSeconds !== undefined
+            ? Math.max(MIN_DNS_CACHE_TTL_MS, Math.min(MAX_DNS_CACHE_TTL_MS, detailed.minTtlSeconds * 1000))
+            : DNS_CACHE_TTL_MS;
+        this.dnsCache.set(cacheKey, {
+          ips: [...detailed.ips],
+          cnames: [...detailed.cnames],
+          expiresAt: Date.now() + ttlMs,
+        });
+      }
+      return detailed;
+    })();
+
+    this.inFlight.set(cacheKey, queryPromise);
+    try {
+      const detailed = await queryPromise;
+      return { ips: [...detailed.ips], cnames: [...detailed.cnames] };
+    } finally {
+      this.inFlight.delete(cacheKey);
+    }
   }
 
   getSnapshot(): IspBypassSnapshot {

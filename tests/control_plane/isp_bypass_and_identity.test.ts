@@ -12,10 +12,13 @@ import {
 } from "../../control_plane/src/config/profile_id";
 import { createNyxiumProfilePreset } from "../../control_plane/src/fingerprint/presets";
 import {
+  DIRECT_RELAY_TRUSTED_BYPASS_PATTERNS,
   IspBypassState,
   buildDnsWireQuery,
+  parseDnsWireResponse,
   parseDnsWireResponseIps,
   resolveHostViaDoh,
+  shouldBypassTlsFragment,
   splitTlsClientHello,
 } from "../../control_plane/src/network/isp_bypass";
 import { startProxyRelay } from "../../control_plane/src/network/proxy_relay";
@@ -408,6 +411,81 @@ describe("Nyxium Task 10: Profile ID Optimization, New Identity & Live ISP Bypas
     expect(idJson.profile.fingerprintSeed).not.toBe(created.fingerprintSeed);
     expect(idJson.profile.policy.dohMode).toBe("quad9");
     expect(idJson.profile.policy.tlsFragmentEnabled).toBe(true);
+  });
+
+  test("TLS fragmentation and direct relay bypass trusted anti-bot origins while proxied profiles keep strict isolation", async () => {
+    expect(shouldBypassTlsFragment("www.google.com")).toBe(true);
+    expect(shouldBypassTlsFragment("accounts.google.com")).toBe(true);
+    expect(shouldBypassTlsFragment("challenges.cloudflare.com")).toBe(true);
+    expect(shouldBypassTlsFragment("blocked-site.example")).toBe(false);
+    expect(DIRECT_RELAY_TRUSTED_BYPASS_PATTERNS).toContain("*.google.com");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-bypass-spec-"));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const directProfile = createNyxiumProfilePreset({
+      id: "direct_bypass_01",
+      name: "Direct Bypass",
+      os: "windows",
+      tlsFragmentEnabled: true,
+    });
+    const directSpec = buildNyxiumLaunchSpec(directProfile, {
+      userDataRoot: tmpDir,
+      ipcPort: 41234,
+      ipcToken: "nyx-ipc-bearer-token-32-bytes-ok",
+      proxyRelayUrl: "http://127.0.0.1:44444",
+    });
+    const directBypassArg = directSpec.args.find((a) => a.startsWith("--proxy-bypass-list=")) ?? "";
+    expect(directBypassArg).toContain("127.0.0.1;localhost;[::1]");
+    expect(directBypassArg).toContain("*.google.com");
+    expect(directBypassArg).toContain("*.cloudflare.com");
+
+    const proxiedProfile = createNyxiumProfilePreset({
+      id: "proxied_bypass_01",
+      name: "Proxied Strict",
+      os: "windows",
+      proxy: { protocol: "http", host: "93.184.216.34", port: 8080 },
+    });
+    const proxiedSpec = buildNyxiumLaunchSpec(proxiedProfile, {
+      userDataRoot: tmpDir,
+      ipcPort: 41234,
+      ipcToken: "nyx-ipc-bearer-token-32-bytes-ok",
+      proxyRelayUrl: "http://127.0.0.1:44445",
+    });
+    expect(proxiedSpec.args).toContain("--proxy-bypass-list=127.0.0.1;localhost;[::1]");
+
+    // DoH wire parser extracts min RR TTL and IspBypassState deduplicates concurrent in-flight queries
+    let fetchCalls = 0;
+    const queryBuf = buildDnsWireQuery("dedup.example", 1);
+    const respBuf = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]),
+      queryBuf.subarray(12),
+      Buffer.from([0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x78, 0x00, 0x04, 93, 184, 216, 34]),
+    ]);
+    const parsed = parseDnsWireResponse(respBuf);
+    expect(parsed.minTtlSeconds).toBe(120);
+
+    const state = new IspBypassState({
+      dohMode: "cloudflare",
+      tlsFragmentEnabled: false,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        await Bun.sleep(20);
+        return new Response(respBuf, {
+          status: 200,
+          headers: { "content-type": "application/dns-message" },
+        });
+      }) as typeof fetch,
+    });
+    const [r1, r2, r3] = await Promise.all([
+      state.resolveHostDetailed("dedup.example"),
+      state.resolveHostDetailed("dedup.example"),
+      state.resolveHostDetailed("dedup.example"),
+    ]);
+    expect(fetchCalls).toBe(1);
+    expect(r1.ips).toEqual(["93.184.216.34"]);
+    expect(r2.ips).toEqual(["93.184.216.34"]);
+    expect(r3.ips).toEqual(["93.184.216.34"]);
   });
 });
 

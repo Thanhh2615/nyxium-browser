@@ -441,4 +441,69 @@ describe("Nyxium Task 6: SSRF Policy, SOCKS5 Relay, Two-Stage GeoIP", () => {
       })
     ).rejects.toThrow();
   });
+
+  test("proxied CONNECT never leaks host DNS lookups while blocking literal loopback and returning 502 on direct DoH failure", async () => {
+    let hostDnsCalls = 0;
+    const proxiedRelay = await startProxyRelay({
+      upstream: { protocol: "http", host: "93.184.216.34", port: 65530 },
+      allowPrivateTargetForTesting: false,
+      handshakeTimeoutMs: 120,
+      dnsLookup: async () => {
+        hostDnsCalls += 1;
+        return ["93.184.216.34"];
+      },
+    });
+    cleanups.push(() => proxiedRelay.stop());
+
+    // 1. Public domain through upstream proxy MUST NOT invoke local host dnsLookup
+    const pubResp = await new Promise<string>((res) => {
+      const c = net.connect(proxiedRelay.port, "127.0.0.1", () => {
+        c.write("CONNECT www.google.com:443 HTTP/1.1\r\nHost: www.google.com:443\r\n\r\n");
+      });
+      let acc = "";
+      c.on("data", (d) => (acc += d.toString("utf8")));
+      c.on("close", () => res(acc));
+      c.on("error", () => res(acc));
+    });
+    expect(pubResp).not.toContain("403 Forbidden");
+    expect(hostDnsCalls).toBe(0);
+
+    // 2. Literal loopback and localhost are STILL blocked with 403 Forbidden
+    const loopResp = await new Promise<string>((res) => {
+      const c = net.connect(proxiedRelay.port, "127.0.0.1", () => {
+        c.write("CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n");
+      });
+      let acc = "";
+      c.on("data", (d) => (acc += d.toString("utf8")));
+      c.on("close", () => res(acc));
+    });
+    expect(loopResp).toContain("403 Forbidden");
+
+    // 3. Direct DoH failure when fallback DNS also fails returns 502 Bad Gateway (not 403 Forbidden)
+    const { IspBypassState } = await import("../../control_plane/src/network/isp_bypass");
+    const failingBypass = new IspBypassState({
+      dohMode: "cloudflare",
+      tlsFragmentEnabled: false,
+      fetchImpl: (async () => {
+        throw new Error("simulated DoH outage");
+      }) as typeof fetch,
+    });
+    const directRelay = await startProxyRelay({
+      upstream: "direct",
+      ispBypass: failingBypass,
+      dnsLookup: async () => {
+        throw new Error("simulated local DNS failure");
+      },
+    });
+    cleanups.push(() => directRelay.stop());
+    const dohFailResp = await new Promise<string>((res) => {
+      const c = net.connect(directRelay.port, "127.0.0.1", () => {
+        c.write("CONNECT unreachable.example:443 HTTP/1.1\r\nHost: unreachable.example:443\r\n\r\n");
+      });
+      let acc = "";
+      c.on("data", (d) => (acc += d.toString("utf8")));
+      c.on("close", () => res(acc));
+    });
+    expect(dohFailResp).toContain("502 Bad Gateway");
+  });
 });
