@@ -165,11 +165,16 @@ public final class LoopbackRelayServer: @unchecked Sendable {
         }
 
         if let preferred = preferredPort, preferred > 0 {
-            do {
-                let bound = try await bindAndStart(targetPort: preferred)
-                return bound
-            } catch {
-                // Fall through to ephemeral loopback port if the OS reclaimed the preferred port.
+            for attempt in 0..<4 {
+                do {
+                    let bound = try await bindAndStart(targetPort: preferred)
+                    return bound
+                } catch {
+                    // Wait briefly for an immediately prior NWListener.cancel() to finish releasing the socket.
+                    if attempt < 3 {
+                        try? await Task.sleep(nanoseconds: 40_000_000)
+                    }
+                }
             }
         }
 

@@ -551,43 +551,58 @@ final class ProfileSessionCoordinatorTests: XCTestCase {
     }
 
     private static func occupyLoopbackPort(_ port: UInt16) async throws -> SendableListenerBox {
-        let params = NWParameters.tcp
         let nwPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(
-            host: .ipv4(.loopback),
-            port: nwPort
-        )
-        let listener = try NWListener(using: params)
-        let box = SendableListenerBox(listener)
-        let queue = DispatchQueue(label: "com.nyxium.tests.coord-occupy.\(UUID().uuidString)")
-        let readyGate = OSAllocatedUnfairLock<CheckedContinuation<Void, Error>?>(initialState: nil)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            readyGate.withLock { $0 = continuation }
-            box.listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    let cont = readyGate.withLock { slot -> CheckedContinuation<Void, Error>? in
-                        let c = slot
-                        slot = nil
-                        return c
+        var lastError: Error?
+        for attempt in 0..<5 {
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(
+                host: .ipv4(.loopback),
+                port: nwPort
+            )
+            let listener = try NWListener(using: params)
+            let box = SendableListenerBox(listener)
+            let queue = DispatchQueue(label: "com.nyxium.tests.coord-occupy.\(UUID().uuidString)")
+            let readyGate = OSAllocatedUnfairLock<CheckedContinuation<Void, Error>?>(initialState: nil)
+            box.listener.newConnectionHandler = { conn in
+                conn.cancel()
+            }
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    readyGate.withLock { $0 = continuation }
+                    box.listener.stateUpdateHandler = { state in
+                        switch state {
+                        case .ready:
+                            let cont = readyGate.withLock { slot -> CheckedContinuation<Void, Error>? in
+                                let c = slot
+                                slot = nil
+                                return c
+                            }
+                            cont?.resume()
+                        case .waiting(let err), .failed(let err):
+                            let cont = readyGate.withLock { slot -> CheckedContinuation<Void, Error>? in
+                                let c = slot
+                                slot = nil
+                                return c
+                            }
+                            if let cont {
+                                box.listener.cancel()
+                                cont.resume(throwing: err)
+                            }
+                        default:
+                            break
+                        }
                     }
-                    cont?.resume()
-                case .waiting(let err), .failed(let err):
-                    let cont = readyGate.withLock { slot -> CheckedContinuation<Void, Error>? in
-                        let c = slot
-                        slot = nil
-                        return c
-                    }
-                    if let cont {
-                        box.listener.cancel()
-                        cont.resume(throwing: err)
-                    }
-                default:
-                    break
+                    box.listener.start(queue: queue)
+                }
+                return box
+            } catch {
+                lastError = error
+                box.listener.cancel()
+                if attempt < 4 {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
                 }
             }
-            box.listener.start(queue: queue)
         }
-        return box
+        throw lastError ?? NSError(domain: "ProfileSessionCoordinatorTests", code: -1)
     }
 }
