@@ -217,7 +217,7 @@ final class ProfileSessionCoordinatorTests: XCTestCase {
         // 2. Background stops relay; external listener occupies `initialPort`; Foreground falls back to
         //    a new port, updates `proxyConfigurations`, recreates WKWebView, and preserves `interactionStateData`.
         await coordinator.handleScenePhaseChange(.background)
-        let occupier = try await occupyLoopbackPort(initialPort)
+        let occupier = try await Self.occupyLoopbackPort(initialPort)
         defer { occupier.listener.cancel() }
 
         await coordinator.handleScenePhaseChange(.active)
@@ -550,7 +550,7 @@ final class ProfileSessionCoordinatorTests: XCTestCase {
         }
     }
 
-    private func occupyLoopbackPort(_ port: UInt16) async throws -> SendableListenerBox {
+    private static func occupyLoopbackPort(_ port: UInt16) async throws -> SendableListenerBox {
         let params = NWParameters.tcp
         let nwPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
         params.requiredLocalEndpoint = NWEndpoint.hostPort(
