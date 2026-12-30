@@ -471,6 +471,22 @@ export class NyxiumProcessOrchestrator {
     );
   }
 
+  private syncPrivacyExtensionDir(
+    profile: NyxiumProfile,
+    userDataDir: string,
+    mode: "if_needed" | "always_if_dir_exists"
+  ): string | undefined {
+    if (mode === "always_if_dir_exists" && !fs.existsSync(userDataDir)) {
+      return undefined;
+    }
+    const userScripts = this.templateStore.listUserScripts(profile.id, { limit: 50 }).items;
+    const zapperRules = this.templateStore.listZapperRules(profile.id, { limit: 50 }).items;
+    if (mode === "if_needed" && !profileNeedsPrivacyExtension(profile, userScripts, zapperRules)) {
+      return undefined;
+    }
+    return buildProfilePrivacyExtension(userDataDir, profile, userScripts, zapperRules);
+  }
+
   private toSnapshot(s: InternalSession): ManagedSessionSnapshot {
     return {
       profileId: s.profileId,
@@ -694,18 +710,15 @@ export class NyxiumProcessOrchestrator {
           runtimeId === "nyxium"
             ? detectEngineVersion(executablePath)
             : (runtime.version ?? detectEngineVersion(executablePath));
-        const protectedPorts = [this.ipcPort, ...(relay ? [relay.port] : [])];
+        // Exclude relay.port from port_protect so Chromium can reach its own loopback proxy relay.
+        const protectedPorts = [this.ipcPort];
         let cdpPort = 0;
         let spec: { userDataDir: string; args: string[]; env: Record<string, string> };
         let launchArgs: string[];
         let effectiveStartUrl = safeStartUrl;
 
         if (runtimeId === "nyxium") {
-          const userScripts = this.templateStore.listUserScripts(profileId, { limit: 50 }).items;
-          const zapperRules = this.templateStore.listZapperRules(profileId, { limit: 50 }).items;
-          const extensionDir = profileNeedsPrivacyExtension(profile, userScripts, zapperRules)
-            ? buildProfilePrivacyExtension(userDataDir, profile, userScripts, zapperRules)
-            : undefined;
+          const extensionDir = this.syncPrivacyExtensionDir(profile, userDataDir, "if_needed");
           const extraExtensionDirs = this.extensionStore?.getLoadPathsForProfile(profileId, "chromium") ?? [];
           cdpPort = await allocateLoopbackPort();
           protectedPorts.unshift(cdpPort);
@@ -773,7 +786,11 @@ export class NyxiumProcessOrchestrator {
           cdpPort = await allocateLoopbackPort();
           protectedPorts.unshift(cdpPort);
           fs.mkdirSync(userDataDir, { recursive: true });
-          const extDirs = this.extensionStore?.getLoadPathsForProfile(profileId, "chromium") ?? [];
+          const privacyExtDir = this.syncPrivacyExtensionDir(profile, userDataDir, "if_needed");
+          const extraExtDirs = this.extensionStore?.getLoadPathsForProfile(profileId, "chromium") ?? [];
+          const extDirs = Array.from(
+            new Set([...(privacyExtDir ? [privacyExtDir] : []), ...extraExtDirs])
+          );
           const args = [
             `--user-data-dir=${userDataDir}`,
             `--remote-debugging-port=${cdpPort}`,
@@ -883,7 +900,12 @@ export class NyxiumProcessOrchestrator {
       cnameUncloakEnabled?: boolean | undefined;
       stripTrackingParams?: boolean | undefined;
     }
-  ): { adBlock: AdBlockSnapshot; hotApplied: boolean } {
+  ): {
+    adBlock: AdBlockSnapshot;
+    hotApplied: boolean;
+    hotScope: "relay_only" | "none";
+    extensionReloadRequired: boolean;
+  } {
     const profile = this.store.getProfile(profileId);
     if (!profile) {
       throw new Error(`Profile "${profileId}" not found`);
@@ -911,6 +933,16 @@ export class NyxiumProcessOrchestrator {
       "adblock_update"
     );
 
+    const isChromiumRuntime = (updated.browserRuntime ?? "nyxium") !== "firefox-159";
+    if (isChromiumRuntime) {
+      try {
+        const userDataDir = resolveSafeProfileDir(this.userDataRoot, updated.id);
+        this.syncPrivacyExtensionDir(updated, userDataDir, "always_if_dir_exists");
+      } catch {
+        // Best-effort extension sync on disk; relaunch rebuilds unconditionally.
+      }
+    }
+
     const live = this.sessions.get(profileId);
     if (live) {
       live.adBlock.configure({
@@ -924,9 +956,19 @@ export class NyxiumProcessOrchestrator {
           cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
           stripTrackingParams: updated.policy.stripTrackingParams,
         });
-        return { adBlock: live.adBlock.getSnapshot(), hotApplied: true };
+        return {
+          adBlock: live.adBlock.getSnapshot(),
+          hotApplied: true,
+          hotScope: "relay_only",
+          extensionReloadRequired: isChromiumRuntime,
+        };
       }
-      return { adBlock: live.adBlock.getSnapshot(), hotApplied: false };
+      return {
+        adBlock: live.adBlock.getSnapshot(),
+        hotApplied: false,
+        hotScope: "none",
+        extensionReloadRequired: isChromiumRuntime,
+      };
     }
 
     const previewFilter = new AdBlockFilterState({
@@ -935,7 +977,12 @@ export class NyxiumProcessOrchestrator {
       customDomains: updated.policy.adBlockCustomDomains,
       cnameUncloakEnabled: updated.policy.cnameUncloakEnabled,
     });
-    return { adBlock: previewFilter.getSnapshot(), hotApplied: false };
+    return {
+      adBlock: previewFilter.getSnapshot(),
+      hotApplied: false,
+      hotScope: "none",
+      extensionReloadRequired: false,
+    };
   }
 
   updateIspBypass(

@@ -141,7 +141,7 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
       let updatesStatusCache = null;
       let updatesDownloadTimer = null;
       let updatesRefreshInFlight = false;
-      let desktopAppVersion = "1.1.3";
+      let desktopAppVersion = "1.1.5";
 
       const elCmdBackdrop = document.getElementById("command-palette");
       const elCmdInput = document.getElementById("cmd-input");
@@ -2214,7 +2214,10 @@ export const DASHBOARD_CLIENT_SCRIPT_BODY = `
                 level: adLevel,
                 customDomains: p.policy.adBlockCustomDomains || [],
               });
-              notify((res.adBlock.enabled ? "Đã bật" : "Đã tắt") + " Nyxium Shield cho " + p.name + (res.hotApplied ? " (nóng)" : ""));
+              const shieldScopeNote = res.hotApplied
+                ? (res.extensionReloadRequired ? " (Relay nóng — mở lại hồ sơ để đồng bộ DNR/CSS)" : " (nóng)")
+                : (res.extensionReloadRequired ? " (mở lại hồ sơ để áp dụng)" : "");
+              notify((res.adBlock.enabled ? "Đã bật" : "Đã tắt") + " Nyxium Shield cho " + p.name + shieldScopeNote);
               await refresh();
             } catch (err) { notify(err.message, true); }
           };

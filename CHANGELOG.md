@@ -2,6 +2,26 @@
 
 All notable changes to **Nyxium Antidetect Browser** are documented in this file.
 
+## [1.1.5] - 2026-12-30
+
+### Added
+- **Expanded Nyxium Shield Catalog (`control_plane/src/network/adblock_filter.ts` + iOS mirror):** Expanded built-in domain rules from `47` Standard / `22` Strict to `144` Standard / `37` Strict (covering `57` dedicated `POPUNDER_DOMAINS`, major global/redirect/push networks, and Vietnamese ad networks including `eclick.vn`, `admicro.vn`, `vcmedia.vn`, `ants.vn`, `novanet.vn`, `adtima.vn`), plus `10` conservative third-party URL path filters (`AD_URL_FILTER_PATTERNS`) and `25` Standard / `8` Strict cosmetic CSS selectors (`buildAdCosmeticCss`).
+- **MV3 `main_frame` Ad/Popunder Blocking, Cosmetic CSS & `world: "MAIN"` Anti-Popunder Script (`control_plane/src/runtime/privacy_extension_builder.ts`):**
+  - Split DNR rules into subresource (`id: 3`), `main_frame` ad/popunder navigation (`id: 4`), and third-party subresource path patterns (`id: 5+`), all excluding `127.0.0.1`, `localhost`, and `::1`.
+  - Emits Blink-native `ad_cosmetics.css` (`run_at: "document_start"`, zero DOM `<style>` nodes) and `anti_popup_main.js` (`world: "MAIN"`, `Function.prototype.toString` masking, blocks ad/popunder/`about:blank`/detached/off-screen `a.click()`, neutralizes transparent full-screen clickjacking overlays while preserving modal/dialog backdrops, strips blocked `<meta http-equiv="refresh">`, allows same-origin/loopback/OAuth popups, and tightens cross-origin `window.open` under `strict`).
+- **Direct-Only CNAME Cloaking Fallback (`control_plane/src/network/proxy_relay.ts`):** Added timeout-bounded `dns.resolveCname()` fallback strictly when `upstream === "direct"` and `adBlock.enabled === true` (never called when proxied to prevent DNS leaks), with post-`await` socket-close guards.
+
+### Fixed
+- **Honest Shield Hot-Toggle & Extension Rebuild (`control_plane/src/runtime/process_orchestrator.ts`):** Extracted `syncPrivacyExtensionDir()` across `nyxium`, `chromium-159`/`cloakbrowser`, and `updateAdBlock()`. `updateAdBlock()` now rebuilds `nyxium_ext/*` on disk and reports `hotScope: "relay_only" | "none"` and `extensionReloadRequired`.
+- **Cross-Runtime Parity (`control_plane/src/runtime/browser_runtimes.ts`, `process_orchestrator.ts`, `ios/NyxiumApp/Network/ShieldFilterEngine.swift`):** Chromium-159/CloakBrowser now load `nyxium_ext`, Firefox `user.js` configures and resets `dom.popup_maximum` / `dom.popup_allowed_events` / `privacy.trackingprotection.*` / `privacy.query_stripping.enabled` / `dom.security.https_only_mode`, and iOS `ShieldFilterEngine.swift` mirrors desktop domain and cosmetic lists verbatim (guarded by a Bun parity test).
+- **UI Honesty (`dashboard_markup.ts`, `dashboard_client_script.ts`):** Clarified Shield hot-toggle scope (`Relay nóng — mở lại hồ sơ để đồng bộ DNR/CSS`) and Direct-only CNAME scope (`tránh rò rỉ DNS qua Proxy`).
+
+## [1.1.4] - 2026-12-30
+
+### Fixed
+- **Loopback Proxy Relay Self-Block (`ERR_PROXY_CONNECTION_FAILED` on `nyxium.exe`):** Excluded `relay.port` from `protectedPorts` in `control_plane/src/runtime/process_orchestrator.ts` and added defense-in-depth filtering of `proxyRelayUrl`'s port from `--chrome-port-protect` and `--nyx-closed-loopback-ports` in `control_plane/src/runtime/launcher.ts`. Previously, profiles using an upstream proxy or `tlsFragmentEnabled: true` wrote `relay.port` into both `--chrome-port-protect` and `config.nyxium` (`nyx_core.port_protect`), causing `nyxium.exe` (`154.0.8037.57`) to block its own loopback proxy connection (`dohQueries: 0`, `fragmentedHandshakes: 0`). `ipcPort`, `cdpPort`, and `automationPort` remain protected.
+- **Regression Coverage:** Added unit + orchestrator test in `tests/control_plane/runtime_fingerprint_bridge.test.ts` verifying `relay.port` never appears in `--chrome-port-protect`, `--nyx-closed-loopback-ports`, or decoded `nyx_core.port_protect`.
+
 ## [1.1.3] - 2026-12-30
 
 ### Added

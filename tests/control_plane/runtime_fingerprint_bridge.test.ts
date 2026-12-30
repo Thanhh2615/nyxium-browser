@@ -164,6 +164,82 @@ describe("Nyxium Bot-Check Prevention & Runtime Fingerprint Bridge", () => {
     expect(decodedLines).toContain("nyx_core.navigator.device_memory:8");
   });
 
+  test("excludes loopback proxy relay port from --chrome-port-protect, --nyx-closed-loopback-ports, and config.nyxium", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-relay-port-"));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const profile = createNyxiumProfilePreset({
+      id: "relay_port_01",
+      name: "Relay Port Guard",
+      os: "windows",
+      countryCode: "US",
+    });
+    const ipcTok = "nyx-bridge-ipc-token-32-characters-ok";
+    const autoTok = "nyx-bridge-auto-token-32-characters-ok";
+    const spec = buildNyxiumLaunchSpec(profile, {
+      userDataRoot: path.join(tmpDir, "profiles"),
+      ipcPort: 41234,
+      ipcToken: ipcTok,
+      cdpPort: 42234,
+      automationPort: 43234,
+      automationToken: autoTok,
+      proxyRelayUrl: "http://127.0.0.1:45555",
+      closedLoopbackPorts: [42234, 41234, 45555],
+    });
+    const chromeProtect = spec.args.find((a) => a.startsWith("--chrome-port-protect=")) ?? "";
+    const nyxClosed = spec.args.find((a) => a.startsWith("--nyx-closed-loopback-ports=")) ?? "";
+    expect(chromeProtect).toBe("--chrome-port-protect=41234,42234,43234");
+    expect(nyxClosed).toBe("--nyx-closed-loopback-ports=42234,41234");
+
+    const store = new ProfileStore(path.join(tmpDir, "store.sqlite"));
+    cleanups.push(() => store.close());
+    store.upsertProfile(
+      {
+        ...profile,
+        policy: {
+          ...profile.policy,
+          dohMode: "cloudflare",
+          tlsFragmentEnabled: true,
+          tlsFragmentSize: 2,
+        },
+      },
+      "create"
+    );
+
+    let spawnedArgs: string[] = [];
+    let decodedLines: string[] = [];
+    const orch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot: path.join(tmpDir, "profiles"),
+      ipcPort: 41234,
+      ipcToken: ipcTok,
+      spawnBrowser: async (_exe, args, _env) => {
+        spawnedArgs = [...args];
+        const cfgFile = path.join(tmpDir, "profiles", profile.id, "config.nyxium");
+        decodedLines = fs
+          .readFileSync(cfgFile, "utf8")
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => decodeRuntimeConfigLine(line) ?? "");
+        return { pid: 55124, stop: async () => undefined };
+      },
+    });
+    cleanups.push(() => orch.stopAll());
+
+    const session = await orch.launchProfile(profile.id);
+    expect(session.relayPort).toBeGreaterThan(0);
+    const expectedProtected = [41234, session.cdpPort].sort((a, b) => a - b).join(",");
+    expect(spawnedArgs.find((a) => a.startsWith("--chrome-port-protect="))).toBe(
+      `--chrome-port-protect=${expectedProtected}`
+    );
+    expect(spawnedArgs.find((a) => a.startsWith("--nyx-closed-loopback-ports="))).not.toContain(
+      String(session.relayPort)
+    );
+    expect(decodedLines.find((l) => l.startsWith("nyx_core.port_protect:"))).toBe(
+      `nyx_core.port_protect:${expectedProtected}`
+    );
+  });
+
   test("startProxyRelay transitions CONNECT tunnels to longer tunnelIdleTimeoutMs after handshake", async () => {
     const echoServer = net.createServer((sock) => {
       sock.on("data", (chunk) => {

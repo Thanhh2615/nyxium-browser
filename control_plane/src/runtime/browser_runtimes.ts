@@ -762,6 +762,8 @@ export function writeFirefoxUserPrefs(
   }
   const safeLanguages = fp.languages.map((lang) => lang.replace(/[^A-Za-z0-9-]/g, "")).filter(Boolean);
   const safeLocale = fp.locale.replace(/[^A-Za-z0-9-]/g, "") || "en-US";
+  const isStrictAdBlock = profile.policy.adBlockEnabled && profile.policy.adBlockLevel === "strict";
+  const popupBlock = profile.policy.popupMode === "block";
   lines.push(
     `user_pref("intl.accept_languages", ${safePrefStr(safeLanguages.join(",") || safeLocale)});`,
     `user_pref("general.useragent.locale", ${safePrefStr(safeLocale)});`,
@@ -769,6 +771,15 @@ export function writeFirefoxUserPrefs(
     `user_pref("privacy.resistFingerprinting.letterboxing", false);`,
     `user_pref("browser.region.network.url", "");`,
     `user_pref("browser.cache.disk.enable", ${profile.policy.maxCookieAgeDays !== undefined ? "false" : "true"});`,
+    `user_pref("dom.disable_open_during_load", ${popupBlock ? "true" : "false"});`,
+    `user_pref("dom.popup_maximum", ${popupBlock ? 0 : 20});`,
+    `user_pref("dom.popup_allowed_events", ${popupBlock ? '""' : '"change click dblclick auxclick mousedown mouseup pointerdown pointerup notificationclick reset submit touchend contextmenu"'});`,
+    `user_pref("privacy.trackingprotection.enabled", ${profile.policy.adBlockEnabled ? "true" : "false"});`,
+    `user_pref("privacy.trackingprotection.socialtracking.enabled", ${isStrictAdBlock ? "true" : "false"});`,
+    `user_pref("privacy.trackingprotection.cryptomining.enabled", ${isStrictAdBlock ? "true" : "false"});`,
+    `user_pref("privacy.trackingprotection.fingerprinting.enabled", ${isStrictAdBlock ? "true" : "false"});`,
+    `user_pref("privacy.query_stripping.enabled", ${profile.policy.stripTrackingParams ? "true" : "false"});`,
+    `user_pref("dom.security.https_only_mode", ${profile.policy.httpsOnlyMode ? "true" : "false"});`,
     `user_pref("extensions.autoDisableScopes", 0);`,
     `user_pref("extensions.enabledScopes", 15);`,
     `user_pref("xpinstall.signatures.required", false);`

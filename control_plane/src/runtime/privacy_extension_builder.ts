@@ -3,12 +3,64 @@ import path from "node:path";
 
 import type { NyxiumProfile } from "../config/profile_schema";
 import {
+  AD_URL_FILTER_PATTERNS,
+  POPUNDER_DOMAINS,
   STANDARD_AD_DOMAINS,
   STRICT_EXTRA_DOMAINS,
+  buildAdCosmeticCss,
   normalizeDomainRule,
 } from "../network/adblock_filter";
 import { TRACKING_QUERY_PARAMS } from "../network/url_sanitizer";
 import type { UserScriptRecord, ZapperRuleRecord } from "./template_and_script_store";
+
+const SUBRESOURCE_TYPES: readonly string[] = [
+  "sub_frame",
+  "stylesheet",
+  "script",
+  "image",
+  "font",
+  "object",
+  "xmlhttprequest",
+  "ping",
+  "csp_report",
+  "media",
+  "websocket",
+  "webtransport",
+  "webbundle",
+  "other",
+];
+
+const MAIN_FRAME_AD_DOMAINS: readonly string[] = [
+  ...POPUNDER_DOMAINS,
+  "doubleclick.net",
+  "googlesyndication.com",
+  "googleadservices.com",
+  "adservice.google.com",
+  "pagead2.googlesyndication.com",
+  "taboola.com",
+  "outbrain.com",
+  "mgid.com",
+  "revcontent.com",
+  "criteo.com",
+  "criteo.net",
+  "adnxs.com",
+  "adsrvr.org",
+  "eclick.vn",
+  "admicro.vn",
+  "ants.vn",
+];
+
+const ALLOWED_POPUP_AUTH_HOSTS: readonly string[] = [
+  "accounts.google.com",
+  "appleid.apple.com",
+  "login.microsoftonline.com",
+  "paypal.com",
+  "www.paypal.com",
+  "stripe.com",
+  "checkout.stripe.com",
+];
+
+const EXCLUDED_LOOPBACK_DOMAINS: readonly string[] = ["127.0.0.1", "localhost", "::1"];
 
 const UTM_PARAMS: readonly string[] = [
   "utm_source",
@@ -53,6 +105,7 @@ interface DnrRule {
       };
   condition: {
     urlFilter?: string;
+    domainType?: "firstParty" | "thirdParty";
     requestDomains?: string[];
     excludedRequestDomains?: string[];
     resourceTypes?: string[];
@@ -101,9 +154,13 @@ function buildDnrRules(profile: NyxiumProfile): DnrRule[] {
     if (profile.policy.adBlockLevel === "strict") {
       for (const domain of STRICT_EXTRA_DOMAINS) blocked.add(domain);
     }
+    const customNormalized: string[] = [];
     for (const raw of profile.policy.adBlockCustomDomains ?? []) {
       const normalized = normalizeDomainRule(raw);
-      if (normalized) blocked.add(normalized);
+      if (normalized) {
+        blocked.add(normalized);
+        customNormalized.push(normalized);
+      }
     }
     const requestDomains = Array.from(blocked);
     if (requestDomains.length > 0) {
@@ -113,12 +170,320 @@ function buildDnrRules(profile: NyxiumProfile): DnrRule[] {
         action: { type: "block" },
         condition: {
           requestDomains,
-          excludedRequestDomains: ["127.0.0.1", "localhost"],
+          excludedRequestDomains: [...EXCLUDED_LOOPBACK_DOMAINS],
+          resourceTypes: [...SUBRESOURCE_TYPES],
         },
       });
     }
+    const mainFrameDomains = Array.from(new Set([...MAIN_FRAME_AD_DOMAINS, ...customNormalized]));
+    if (mainFrameDomains.length > 0) {
+      rules.push({
+        id: 4,
+        priority: 4,
+        action: { type: "block" },
+        condition: {
+          requestDomains: mainFrameDomains,
+          excludedRequestDomains: [...EXCLUDED_LOOPBACK_DOMAINS],
+          resourceTypes: ["main_frame"],
+        },
+      });
+    }
+    let nextRuleId = 5;
+    for (const urlFilter of AD_URL_FILTER_PATTERNS) {
+      rules.push({
+        id: nextRuleId,
+        priority: 5,
+        action: { type: "block" },
+        condition: {
+          urlFilter,
+          domainType: "thirdParty",
+          excludedRequestDomains: [...EXCLUDED_LOOPBACK_DOMAINS],
+          resourceTypes: [...SUBRESOURCE_TYPES],
+        },
+      });
+      nextRuleId += 1;
+    }
   }
   return rules;
+}
+
+function buildAntiPopupMainScript(profile: NyxiumProfile): string {
+  const blockedHosts = new Set<string>(POPUNDER_DOMAINS);
+  if (profile.policy.adBlockEnabled) {
+    for (const d of STANDARD_AD_DOMAINS) blockedHosts.add(d);
+    for (const raw of profile.policy.adBlockCustomDomains ?? []) {
+      const normalized = normalizeDomainRule(raw);
+      if (normalized) blockedHosts.add(normalized);
+    }
+  }
+  const popunderList = Array.from(POPUNDER_DOMAINS);
+  const strictCrossOrigin = Boolean(
+    profile.policy.adBlockEnabled && profile.policy.adBlockLevel === "strict"
+  );
+  return `(function() {
+  "use strict";
+  var blockedHosts = ${JSON.stringify(Array.from(blockedHosts))};
+  var popunderHosts = ${JSON.stringify(popunderList)};
+  var authHosts = ${JSON.stringify(ALLOWED_POPUP_AUTH_HOSTS)};
+  var strictCrossOrigin = ${JSON.stringify(strictCrossOrigin)};
+  var blockedSet = new Set(blockedHosts);
+  var popunderSet = new Set(popunderHosts);
+  var authSet = new Set(authHosts);
+  var lastGestureAt = 0;
+  var gesturePopups = 0;
+  var lastClickWasExplicitControl = false;
+  var lastClickAnchorHost = "";
+  var maskedToString = new WeakMap();
+
+  function maskNative(wrapped, nativeFn) {
+    try {
+      maskedToString.set(wrapped, Function.prototype.toString.call(nativeFn));
+    } catch (_) {}
+    return wrapped;
+  }
+
+  if (typeof Function === "function" && Function.prototype && typeof Function.prototype.toString === "function") {
+    var nativeFnToString = Function.prototype.toString;
+    var patchedFnToString = function toString() {
+      if (maskedToString.has(this)) return maskedToString.get(this);
+      return nativeFnToString.apply(this, arguments);
+    };
+    maskNative(patchedFnToString, nativeFnToString);
+    try {
+      Function.prototype.toString = patchedFnToString;
+    } catch (_) {}
+  }
+
+  function isLoopbackHost(h) {
+    var low = String(h || "").replace(/^\\[|\\]$/g, "").toLowerCase();
+    return low === "127.0.0.1" || low === "localhost" || low === "::1" || low.endsWith(".localhost");
+  }
+
+  function hostInSet(host, targetSet) {
+    var cur = String(host || "").replace(/^\\[|\\]$/g, "").replace(/\\.+$/, "").toLowerCase();
+    while (cur.length > 0) {
+      if (targetSet.has(cur)) return true;
+      var dot = cur.indexOf(".");
+      if (dot === -1) break;
+      cur = cur.slice(dot + 1);
+    }
+    return false;
+  }
+
+  function parseTargetUrl(rawUrl) {
+    if (rawUrl === undefined || rawUrl === null) return null;
+    var str = String(rawUrl).trim();
+    if (!str || str.toLowerCase() === "about:blank") return null;
+    try {
+      var u = new URL(str, (location && location.href) ? location.href : undefined);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      return u;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function isNewContextTarget(anchor, rawTarget) {
+    var t = String(rawTarget || "").trim().toLowerCase();
+    if (!t && typeof document.querySelector === "function") {
+      try {
+        var base = document.querySelector("base[target]");
+        if (base && typeof base.getAttribute === "function") {
+          t = String(base.getAttribute("target") || "").trim().toLowerCase();
+        }
+      } catch (_) {}
+    }
+    if (!t || t === "_self" || t === "_top" || t === "_parent") return false;
+    return true;
+  }
+
+  function isAllowedOriginUrl(u) {
+    if (!u) return false;
+    var host = String(u.hostname || "").toLowerCase();
+    if (isLoopbackHost(host)) return true;
+    var curOrigin = (location && location.origin) ? String(location.origin).toLowerCase() : "";
+    if (curOrigin && String(u.origin || "").toLowerCase() === curOrigin) return true;
+    if (host === "github.com") {
+      var p = String(u.pathname || "");
+      return p.startsWith("/login") || p.startsWith("/sessions");
+    }
+    return hostInSet(host, authSet);
+  }
+
+  function hasOpenModalInDoc() {
+    try {
+      if (typeof document.querySelector === "function") {
+        return Boolean(document.querySelector('[role="dialog"], [aria-modal="true"], dialog[open]'));
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function isTransparentOverlayTrap(el) {
+    if (!el || typeof el.getBoundingClientRect !== "function" || typeof getComputedStyle !== "function") {
+      return false;
+    }
+    try {
+      var tag = String(el.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "DIALOG" || tag === "BODY" || tag === "HTML") {
+        return false;
+      }
+      if (typeof el.closest === "function" && el.closest('[role="dialog"], [aria-modal="true"], dialog')) {
+        return false;
+      }
+      if (hasOpenModalInDoc()) return false;
+      var cs = getComputedStyle(el);
+      var pos = String(cs.position || "").toLowerCase();
+      if (pos !== "fixed" && pos !== "absolute") return false;
+      var zIdx = Number(cs.zIndex);
+      if (!Number.isFinite(zIdx) || zIdx < 100) return false;
+      var vw = Number(window.innerWidth || 0);
+      var vh = Number(window.innerHeight || 0);
+      if (vw <= 0 || vh <= 0) return false;
+      var rect = el.getBoundingClientRect();
+      if (rect.width < vw * 0.3 || rect.height < vh * 0.3) return false;
+      var opacity = Number(cs.opacity);
+      var bg = String(cs.backgroundColor || "").replace(/\\s+/g, "").toLowerCase();
+      var transparentBg = bg === "" || bg === "transparent" || bg === "rgba(0,0,0,0)" || bg === "hsla(0,0%,0%,0)";
+      var hasContentChild = Boolean(el.children && el.children.length > 0);
+      var textLen = String(el.textContent || "").trim().length;
+      if (Number.isFinite(opacity) && opacity <= 0.05) return true;
+      return tag === "A" && transparentBg && (!hasContentChild || textLen === 0);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  document.addEventListener("click", function(ev) {
+    var target = ev && ev.target;
+    var anchor = null;
+    try {
+      if (target && typeof target.closest === "function") {
+        anchor = target.closest("a[href]");
+      }
+    } catch (_) {}
+    var overlayCandidate = anchor || target;
+    if (isTransparentOverlayTrap(overlayCandidate)) {
+      if (typeof ev.preventDefault === "function") ev.preventDefault();
+      if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+      if (overlayCandidate && overlayCandidate.style) overlayCandidate.style.pointerEvents = "none";
+      return;
+    }
+    if (!ev || ev.isTrusted !== false) {
+      gesturePopups = 0;
+    }
+    lastGestureAt = Date.now();
+    if (anchor) {
+      var parsedAnchor = parseTargetUrl(anchor.href || (typeof anchor.getAttribute === "function" ? anchor.getAttribute("href") : ""));
+      var anchorHost = parsedAnchor ? String(parsedAnchor.hostname || "").toLowerCase() : "";
+      var targetAttr = anchor.target || (typeof anchor.getAttribute === "function" ? anchor.getAttribute("target") : "");
+      var opensNewCtx = isNewContextTarget(anchor, targetAttr);
+      if (anchorHost && !isLoopbackHost(anchorHost) && (hostInSet(anchorHost, popunderSet) || (opensNewCtx && hostInSet(anchorHost, blockedSet)))) {
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+        if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+        return;
+      }
+      lastClickWasExplicitControl = true;
+      lastClickAnchorHost = anchorHost;
+      return;
+    }
+    var btn = null;
+    try {
+      if (target && typeof target.closest === "function") {
+        btn = target.closest("button, [role=\\"button\\"]");
+      }
+    } catch (_) {}
+    lastClickWasExplicitControl = Boolean(btn);
+    lastClickAnchorHost = "";
+  }, true);
+
+  if (typeof window.open === "function") {
+    var nativeOpen = window.open;
+    window.open = maskNative(function open(url, target, features) {
+      var parsedDest = parseTargetUrl(url);
+      if (!parsedDest) {
+        var blankGestureFresh = (Date.now() - lastGestureAt) <= 1500;
+        if (strictCrossOrigin || !blankGestureFresh || gesturePopups >= 1 || !lastClickWasExplicitControl) {
+          return null;
+        }
+        gesturePopups += 1;
+        return nativeOpen.call(window, url, target, features);
+      }
+      var destHost = String(parsedDest.hostname || "").toLowerCase();
+      if (destHost && !isLoopbackHost(destHost) && hostInSet(destHost, blockedSet)) {
+        return null;
+      }
+      if (!isAllowedOriginUrl(parsedDest)) {
+        var gestureFresh = (Date.now() - lastGestureAt) <= 1500;
+        var explicitAnchorMatch = lastClickAnchorHost === destHost && gestureFresh;
+        if (strictCrossOrigin && !explicitAnchorMatch) {
+          return null;
+        }
+        if (!gestureFresh || gesturePopups >= 1 || (!lastClickWasExplicitControl && !explicitAnchorMatch)) {
+          return null;
+        }
+        gesturePopups += 1;
+      }
+      return nativeOpen.call(window, url, target, features);
+    }, nativeOpen);
+  }
+
+  if (typeof HTMLAnchorElement === "function" && HTMLAnchorElement.prototype && typeof HTMLAnchorElement.prototype.click === "function") {
+    var nativeAnchorClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = maskNative(function click() {
+      var href = this.href || (typeof this.getAttribute === "function" ? this.getAttribute("href") : "");
+      var targetAttr = this.target || (typeof this.getAttribute === "function" ? this.getAttribute("target") : "");
+      var opensNewCtx = isNewContextTarget(this, targetAttr);
+      var parsedDest = parseTargetUrl(href);
+      var destHost = parsedDest ? String(parsedDest.hostname || "").toLowerCase() : "";
+      var detached = (typeof document.contains === "function") ? !document.contains(this) : false;
+      var offscreen = false;
+      try {
+        if (!detached && typeof this.getBoundingClientRect === "function") {
+          var r = this.getBoundingClientRect();
+          offscreen = r.right < 0 || r.bottom < 0;
+        }
+      } catch (_) {}
+      if (destHost && !isLoopbackHost(destHost)) {
+        if (hostInSet(destHost, popunderSet) || (opensNewCtx && hostInSet(destHost, blockedSet))) {
+          return;
+        }
+        if ((detached || offscreen) && opensNewCtx && !isAllowedOriginUrl(parsedDest)) {
+          return;
+        }
+      }
+      return nativeAnchorClick.apply(this, arguments);
+    }, nativeAnchorClick);
+  }
+
+  function stripBlockedMetaRefresh() {
+    try {
+      var metas = document.querySelectorAll('meta[http-equiv]');
+      for (var i = 0; i < metas.length; i += 1) {
+        var m = metas[i];
+        var eq = String(m.getAttribute("http-equiv") || "").toLowerCase();
+        if (eq !== "refresh") continue;
+        var content = String(m.getAttribute("content") || "");
+        var match = content.match(/url\\s*=\\s*['"]?([^'";\\s]+)/i);
+        if (!match || !match[1]) continue;
+        var parsedMeta = parseTargetUrl(match[1]);
+        var destHost = parsedMeta ? String(parsedMeta.hostname || "").toLowerCase() : "";
+        if (destHost && !isLoopbackHost(destHost) && hostInSet(destHost, blockedSet)) {
+          m.remove();
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (typeof document.addEventListener === "function") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", stripBlockedMetaRefresh, { once: true });
+    } else {
+      stripBlockedMetaRefresh();
+    }
+  }
+})();
+`;
 }
 
 function buildContentPrivacyScript(
@@ -231,7 +596,13 @@ export function profileNeedsPrivacyExtension(
   zapperRules: readonly ZapperRuleRecord[]
 ): boolean {
   const pol = profile.policy;
-  if (pol.adBlockEnabled || pol.stripTrackingParams || pol.httpsOnlyMode || pol.blockCookieBanners) {
+  if (
+    pol.adBlockEnabled ||
+    pol.stripTrackingParams ||
+    pol.httpsOnlyMode ||
+    pol.blockCookieBanners ||
+    pol.popupMode === "block"
+  ) {
     return true;
   }
   if (zapperRules.length > 0) return true;
@@ -258,6 +629,7 @@ export function buildProfilePrivacyExtension(
     matches: string[];
     css?: string[];
     js?: string[];
+    world?: "MAIN" | "ISOLATED";
     run_at: string;
     all_frames: boolean;
   }> = [];
@@ -274,6 +646,33 @@ export function buildProfilePrivacyExtension(
     });
   } else if (fs.existsSync(cookieCssPath)) {
     fs.rmSync(cookieCssPath, { force: true });
+  }
+
+  const adCssPath = path.join(extDir, "ad_cosmetics.css");
+  if (profile.policy.adBlockEnabled) {
+    fs.writeFileSync(adCssPath, `${buildAdCosmeticCss(profile.policy.adBlockLevel)}\n`, "utf8");
+    contentScripts.push({
+      matches: ["http://*/*", "https://*/*"],
+      css: ["ad_cosmetics.css"],
+      run_at: "document_start",
+      all_frames: true,
+    });
+  } else if (fs.existsSync(adCssPath)) {
+    fs.rmSync(adCssPath, { force: true });
+  }
+
+  const antiPopupPath = path.join(extDir, "anti_popup_main.js");
+  if (profile.policy.popupMode === "block") {
+    fs.writeFileSync(antiPopupPath, buildAntiPopupMainScript(profile), "utf8");
+    contentScripts.push({
+      matches: ["http://*/*", "https://*/*"],
+      js: ["anti_popup_main.js"],
+      world: "MAIN",
+      run_at: "document_start",
+      all_frames: true,
+    });
+  } else if (fs.existsSync(antiPopupPath)) {
+    fs.rmSync(antiPopupPath, { force: true });
   }
 
   if (hasJsPayload) {

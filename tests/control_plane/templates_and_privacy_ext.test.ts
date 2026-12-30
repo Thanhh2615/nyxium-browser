@@ -200,7 +200,7 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
     expect(contentJs).not.toContain("chrome.management");
     expect(contentJs).not.toContain("chrome.cookies");
 
-    // When both stripTrackingParams, httpsOnlyMode, and blockCookieBanners are false, no CSS/JS content scripts are registered
+    // When all privacy/ad/popup controls are false, no CSS/JS content scripts are registered
     const profileOff = createNyxiumProfilePreset({
       id: "prof_ext_02",
       name: "Ext Off",
@@ -209,6 +209,7 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
       httpsOnlyMode: false,
       blockCookieBanners: false,
     });
+    profileOff.policy.popupMode = "native";
     const userDataDirOff = path.join(dir, "prof_ext_02");
     fs.mkdirSync(userDataDirOff, { recursive: true });
     const extDirOff = buildProfilePrivacyExtension(userDataDirOff, profileOff, [], []);
@@ -219,9 +220,254 @@ describe("Task 3: Profile Templates, UserScripts, Zapper Rules & Bundled MV3 Pri
     };
     expect(manifestOff.content_scripts).toBeUndefined();
     expect(fs.existsSync(path.join(extDirOff, "cookie_banners.css"))).toBe(false);
+    expect(fs.existsSync(path.join(extDirOff, "ad_cosmetics.css"))).toBe(false);
+    expect(fs.existsSync(path.join(extDirOff, "anti_popup_main.js"))).toBe(false);
     const contentJsOff = fs.readFileSync(path.join(extDirOff, "content_privacy.js"), "utf8");
     expect(contentJsOff).not.toContain("#onetrust-banner-sdk");
     expect(contentJsOff).not.toContain("data-nyxium");
+  });
+
+  test("buildProfilePrivacyExtension enforces main_frame ad/popunder blocking, Blink cosmetic CSS, and world:MAIN anti-popup script", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-ext-shield-"));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const userDataDir = path.join(dir, "prof_shield_01");
+    fs.mkdirSync(userDataDir, { recursive: true });
+
+    const profile = createNyxiumProfilePreset({
+      id: "prof_shield_01",
+      name: "Shield Full",
+      os: "windows",
+      adBlockEnabled: true,
+      adBlockLevel: "strict",
+      adBlockCustomDomains: ["custom-pop.example"],
+      stripTrackingParams: true,
+      blockCookieBanners: true,
+    });
+    profile.policy.popupMode = "block";
+
+    const extDir = buildProfilePrivacyExtension(userDataDir, profile, [], []);
+    const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8")) as {
+      content_scripts?: Array<{ js?: string[]; css?: string[]; world?: string; run_at?: string; all_frames?: boolean }>;
+    };
+    expect(manifest.content_scripts?.some((cs) => cs.css?.includes("ad_cosmetics.css") && cs.run_at === "document_start")).toBe(true);
+    expect(
+      manifest.content_scripts?.some(
+        (cs) => cs.js?.includes("anti_popup_main.js") && cs.world === "MAIN" && cs.run_at === "document_start" && cs.all_frames === true
+      )
+    ).toBe(true);
+
+    const dnr = JSON.parse(fs.readFileSync(path.join(extDir, "dnr_rules.json"), "utf8")) as Array<{
+      id: number;
+      action: { type: string };
+      condition: {
+        urlFilter?: string;
+        domainType?: string;
+        requestDomains?: string[];
+        excludedRequestDomains?: string[];
+        resourceTypes?: string[];
+      };
+    }>;
+    const subRule = dnr.find((r) => r.id === 3);
+    const mainRule = dnr.find((r) => r.id === 4);
+    const pathRules = dnr.filter((r) => r.id >= 5);
+    expect(subRule?.condition.resourceTypes).toContain("script");
+    expect(subRule?.condition.resourceTypes).not.toContain("main_frame");
+    expect(subRule?.condition.excludedRequestDomains).toEqual(["127.0.0.1", "localhost", "::1"]);
+    expect(mainRule?.condition.resourceTypes).toEqual(["main_frame"]);
+    expect(mainRule?.condition.requestDomains).toContain("doubleclick.net");
+    expect(mainRule?.condition.requestDomains).toContain("popads.net");
+    expect(mainRule?.condition.requestDomains).toContain("custom-pop.example");
+    expect(mainRule?.condition.excludedRequestDomains).toEqual(["127.0.0.1", "localhost", "::1"]);
+    expect(pathRules.length).toBeGreaterThan(4);
+    for (const pr of pathRules) {
+      expect(pr.condition.domainType).toBe("thirdParty");
+      expect(pr.condition.resourceTypes).not.toContain("main_frame");
+    }
+
+    const adCss = fs.readFileSync(path.join(extDir, "ad_cosmetics.css"), "utf8");
+    expect(adCss).toContain(".adsbygoogle");
+    expect(adCss).toContain('[id^="div-gpt-ad"]');
+    expect(adCss).toContain(".mgbox");
+
+    const antiJs = fs.readFileSync(path.join(extDir, "anti_popup_main.js"), "utf8");
+    expect(() => new vm.Script(antiJs)).not.toThrow();
+    expect(antiJs).not.toContain("data-nyxium");
+    expect(antiJs).not.toContain("chrome.");
+    expect(antiJs).not.toContain("console.log");
+
+    // Execute anti_popup_main.js in a fake DOM sandbox (strict mode + standard mode)
+    const runSandbox = (scriptSrc: string, openDialogPresent = false) => {
+      const openedUrls: string[] = [];
+      let origAnchorClickCalls = 0;
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const makeEl = (tag: string, attrs: Record<string, string> = {}) => ({
+        tagName: tag.toUpperCase(),
+        href: attrs.href ?? "",
+        target: attrs.target ?? "",
+        textContent: attrs.text ?? "",
+        style: {
+          pointerEvents: attrs.pe ?? "",
+          position: attrs.position ?? "static",
+          opacity: attrs.opacity ?? "1",
+          zIndex: attrs.zIndex ?? "0",
+          backgroundColor: attrs.bg ?? "",
+          cursor: attrs.cursor ?? "",
+        },
+        children: attrs.child === "1" ? [{}] : ([] as unknown[]),
+        parentElement: null as unknown,
+        isConnected: attrs.connected !== "false",
+        getAttribute: (k: string) => attrs[k] ?? null,
+        getBoundingClientRect: () => ({
+          width: Number(attrs.w ?? 100),
+          height: Number(attrs.h ?? 40),
+          right: Number(attrs.right ?? 120),
+          bottom: Number(attrs.bottom ?? 60),
+        }),
+        closest(this: Record<string, unknown>, sel: string): unknown {
+          if (sel.includes("dialog") && attrs.role === "dialog") return this;
+          if (sel.includes("a[href]") && tag === "a" && attrs.href) return this;
+          if (sel.includes("button") && (tag === "button" || attrs.role === "button")) return this;
+          const par = this.parentElement as { closest?: (s: string) => unknown } | null;
+          return par && typeof par.closest === "function" ? par.closest(sel) : null;
+        },
+        remove: () => undefined,
+      });
+      function FakeAnchor(this: Record<string, unknown>) {
+        this.tagName = "A";
+      }
+      FakeAnchor.prototype.click = function () { origAnchorClickCalls += 1; };
+      const nativeOpen = function open(u: string) { openedUrls.push(u); return { closed: false }; };
+      const nativeOpenStr = Function.prototype.toString.call(nativeOpen);
+
+      const win: Record<string, unknown> = {
+        innerWidth: 1000,
+        innerHeight: 800,
+        location: { href: "https://site.example/watch", hostname: "site.example", origin: "https://site.example" },
+        open: nativeOpen,
+        getComputedStyle: (el: { style: Record<string, string> }) => ({
+          position: el.style.position,
+          opacity: el.style.opacity,
+          zIndex: el.style.zIndex,
+          backgroundColor: el.style.backgroundColor,
+          pointerEvents: el.style.pointerEvents,
+          cursor: el.style.cursor,
+        }),
+        addEventListener: (t: string, fn: (ev: unknown) => void) => {
+          const arr = listeners.get(t) ?? [];
+          arr.push(fn);
+          listeners.set(t, arr);
+        },
+        URL,
+        HTMLAnchorElement: FakeAnchor,
+      };
+      const doc = {
+        readyState: "loading",
+        body: makeEl("body"),
+        contains: (node: { isConnected?: boolean }) => node.isConnected !== false,
+        querySelector: (sel: string) => (openDialogPresent && sel.includes("dialog") ? {} : null),
+        querySelectorAll: () => [],
+        addEventListener: (t: string, fn: (ev: unknown) => void) => {
+          const arr = listeners.get(t) ?? [];
+          arr.push(fn);
+          listeners.set(t, arr);
+        },
+      };
+      win.document = doc;
+      const sandbox = vm.createContext({
+        window: win,
+        document: doc,
+        location: win.location,
+        URL,
+        HTMLAnchorElement: FakeAnchor,
+        getComputedStyle: win.getComputedStyle,
+        Function,
+        WeakMap,
+        Date,
+        Math,
+        Set,
+        RegExp,
+        String,
+        Number,
+        Boolean,
+      });
+      vm.runInContext(scriptSrc, sandbox);
+      const fireClick = (target: unknown) => {
+        let prevented = false;
+        const ev = { target, isTrusted: true, preventDefault: () => { prevented = true; }, stopImmediatePropagation: () => undefined };
+        for (const fn of listeners.get("click") ?? []) fn(ev);
+        return prevented;
+      };
+      return {
+        open: win.open as (u?: string, t?: string) => unknown,
+        nativeOpenStr,
+        openedUrls,
+        getAnchorClicks: () => origAnchorClickCalls,
+        makeEl,
+        FakeAnchor,
+        fireClick,
+        toStringOf: (fn: unknown) => Function.prototype.toString.call(fn),
+      };
+    };
+
+    const strictEnv = runSandbox(antiJs, false);
+    // Function.prototype.toString masked to native source
+    expect(strictEnv.toStringOf(strictEnv.open)).toBe(strictEnv.nativeOpenStr);
+    // Blocked ad/popunder domain, about:blank, empty URL, non-login github.com path
+    expect(strictEnv.open("https://popads.net/pop", "_blank")).toBeNull();
+    expect(strictEnv.open("about:blank", "_blank")).toBeNull();
+    expect(strictEnv.open("", "_blank")).toBeNull();
+    expect(strictEnv.open("https://github.com/random/repo", "_blank")).toBeNull();
+    // Allowed OAuth (including github.com/login), loopback, same-origin
+    expect(strictEnv.open("https://accounts.google.com/o/oauth2/auth", "_blank")).not.toBeNull();
+    expect(strictEnv.open("https://github.com/login/oauth/authorize", "_blank")).not.toBeNull();
+    expect(strictEnv.open("http://127.0.0.1:3000/preview", "_blank")).not.toBeNull();
+    expect(strictEnv.open("https://site.example/dashboard", "_blank")).not.toBeNull();
+    // Strict mode blocks arbitrary cross-origin window.open without explicit link click
+    expect(strictEnv.open("https://random-promo.example/offer", "_blank")).toBeNull();
+    // Direct visible <a target="_blank"> click to benign site works in strict mode
+    const visibleLink = strictEnv.makeEl("a", { href: "https://docs.example/guide", target: "_blank", text: "Docs" });
+    expect(strictEnv.fireClick(visibleLink)).toBe(false);
+    expect(strictEnv.open("https://docs.example/guide", "_blank")).not.toBeNull();
+    // Named target to ad/popunder domain blocked
+    const namedTrap = strictEnv.makeEl("a", { href: "https://popads.net/ad", target: "pop1" });
+    expect(strictEnv.fireClick(namedTrap)).toBe(true);
+    expect(strictEnv.openedUrls).toEqual([
+      "https://accounts.google.com/o/oauth2/auth",
+      "https://github.com/login/oauth/authorize",
+      "http://127.0.0.1:3000/preview",
+      "https://site.example/dashboard",
+      "https://docs.example/guide",
+    ]);
+
+    // Detached synthetic anchor .click() blocked
+    const detached = Object.assign(Object.create(strictEnv.FakeAnchor.prototype), strictEnv.makeEl("a", { href: "https://random-promo.example/", target: "_blank", connected: "false" }));
+    detached.click();
+    expect(strictEnv.getAnchorClicks()).toBe(0);
+
+    // Invisible overlay <a><span></span></a> neutralized even when clicking child span
+    const trap = strictEnv.makeEl("a", { href: "https://random-promo.example/", target: "_blank", position: "fixed", opacity: "0.01", zIndex: "9999", w: "1000", h: "800", bg: "rgba(0, 0, 0, 0)", child: "1" });
+    const trapSpan = strictEnv.makeEl("span");
+    trapSpan.parentElement = trap;
+    expect(strictEnv.fireClick(trapSpan)).toBe(true);
+    expect(trap.style.pointerEvents).toBe("none");
+
+    // Sibling modal backdrop when [role="dialog"] is open in document is left untouched
+    const modalEnv = runSandbox(antiJs, true);
+    const scrim = modalEnv.makeEl("div", { position: "fixed", opacity: "0.01", zIndex: "9999", w: "1000", h: "800", bg: "rgba(0, 0, 0, 0)" });
+    expect(modalEnv.fireClick(scrim)).toBe(false);
+    expect(scrim.style.pointerEvents).toBe("");
+
+    // Standard mode: 1st explicit-button cross-origin popup allowed, 2nd in same click blocked, next click resets
+    const stdProfile = { ...profile, policy: { ...profile.policy, adBlockLevel: "standard" as const } };
+    const stdExtDir = buildProfilePrivacyExtension(path.join(dir, "prof_std_01"), stdProfile, [], []);
+    const stdAntiJs = fs.readFileSync(path.join(stdExtDir, "anti_popup_main.js"), "utf8");
+    const stdEnv = runSandbox(stdAntiJs, false);
+    const btn = stdEnv.makeEl("button", { text: "Open" });
+    stdEnv.fireClick(btn);
+    expect(stdEnv.open("https://partner.example/one", "_blank")).not.toBeNull();
+    expect(stdEnv.open("https://partner.example/two", "_blank")).toBeNull();
+    stdEnv.fireClick(btn);
+    expect(stdEnv.open("https://partner.example/three", "_blank")).not.toBeNull();
   });
 
   test("launcher emits --load-extension safely, orchestrator builds extension on launch, and server enforces route-scoped body limits + CRUD routes", async () => {

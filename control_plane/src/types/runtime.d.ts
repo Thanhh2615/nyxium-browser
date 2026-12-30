@@ -260,6 +260,7 @@ declare module "node:dns/promises" {
   }
   const dns: {
     lookup(hostname: string, opts: { all: true }): Promise<LookupAddress[]>;
+    resolveCname(hostname: string): Promise<string[]>;
   };
   export default dns;
 }
@@ -452,6 +453,8 @@ declare module "node:vm" {
     export class Script {
       constructor(code: string);
     }
+    export function createContext(sandbox?: Record<string, unknown>): Record<string, unknown>;
+    export function runInContext(code: string, contextifiedObject: Record<string, unknown>): unknown;
   }
   export default vm;
 }

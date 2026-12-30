@@ -16,7 +16,7 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
           <img class="brand-mark" src="/assets/logo.png" alt="Nyxium" />
           <span class="navlabel">Nyxium</span>
         </div>
-        <span id="app-version-label" class="appversion">v1.1.3</span>
+        <span id="app-version-label" class="appversion">v1.1.5</span>
         <button id="btn-rail-toggle" class="rail-toggle" type="button" title="Thu gọn thanh bên" aria-label="Thu gọn thanh bên"></button>
       </div>
 
@@ -537,7 +537,7 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
           <span class="stat-item stat-secondary">DoH <b id="st-doh">0</b> · SNI-Split <b id="st-sni">0</b></span>
         </div>
         <div class="status-right">
-          <span id="st-desktop-ver" class="mono" style="color:var(--muted);">Desktop v1.1.3</span>
+          <span id="st-desktop-ver" class="mono" style="color:var(--muted);">Desktop v1.1.5</span>
           <span class="mono stat-secondary" style="color:var(--faint);">·</span>
           <span id="st-engine-ver" class="mono stat-secondary" style="color:var(--muted);">Engine ...</span>
         </div>
@@ -734,8 +734,8 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
             <div class="group-title">Nyxium Shield (Chặn quảng cáo &amp; theo dõi)</div>
             <label class="switch-row">
               <span class="switch-meta">
-                <span>Bật bộ lọc tên miền ngay ở tầng Relay</span>
-                <small>Áp dụng tức thời không cần khởi động lại trình duyệt</small>
+                <span>Bật Nyxium Shield (Relay + DNR + Ẩn khung quảng cáo)</span>
+                <small>Áp dụng tức thời ở tầng Relay; mở lại hồ sơ để đồng bộ DNR/CSS</small>
               </span>
               <input id="f-ad-enabled" class="switch" type="checkbox" />
             </label>
@@ -836,8 +836,8 @@ export const DASHBOARD_BODY_HTML = `  <div class="app">
             </label>
             <label class="switch-row">
               <span class="switch-meta">
-                <span>Chặn CNAME Cloaking (Direct + DoH)</span>
-                <small>Phân giải và chặn CNAME trỏ tới tracker trong danh sách Shield</small>
+                <span>Chặn CNAME Cloaking (chỉ Direct)</span>
+                <small>Direct only — dùng DoH hoặc DNS hệ thống; tự tắt khi qua Proxy để tránh rò rỉ DNS</small>
               </span>
               <input id="f-cname-uncloak" class="switch" type="checkbox" checked />
             </label>

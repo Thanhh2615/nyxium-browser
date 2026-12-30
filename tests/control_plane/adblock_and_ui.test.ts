@@ -8,13 +8,23 @@ import vm from "node:vm";
 import { parseProfilePayload, parseProxyString } from "../../control_plane/src/config/profile_schema";
 import { createNyxiumProfilePreset } from "../../control_plane/src/fingerprint/presets";
 import {
+  AD_COSMETIC_CSS_SELECTORS,
+  AD_COSMETIC_STRICT_CSS_SELECTORS,
+  AD_URL_FILTER_PATTERNS,
   AdBlockFilterState,
+  POPUNDER_DOMAINS,
+  STANDARD_AD_DOMAINS,
+  STRICT_EXTRA_DOMAINS,
+  buildAdCosmeticCss,
   isHostBlockedByDomainSet,
   normalizeDomainRule,
 } from "../../control_plane/src/network/adblock_filter";
 import { startProxyRelay } from "../../control_plane/src/network/proxy_relay";
 import { renderDashboardHtml } from "../../control_plane/src/ui/dashboard_html";
 import { startNyxiumUiServer } from "../../control_plane/src/ui/server";
+import { writeFirefoxUserPrefs } from "../../control_plane/src/runtime/browser_runtimes";
+import { NyxiumProcessOrchestrator } from "../../control_plane/src/runtime/process_orchestrator";
+import { ProfileStore } from "../../control_plane/src/runtime/profile_store";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -53,6 +63,296 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
 
     filter.configure({ enabled: false, level: "strict", customDomains: [] });
     expect(filter.shouldBlock("ad.doubleclick.net")).toBe(false);
+  });
+
+  test("expanded Shield catalog covers global, popunder, redirect, and VN ad networks without false positives", () => {
+    const std = new AdBlockFilterState({ enabled: true, level: "standard" });
+    const probed = [
+      "pagead2.googlesyndication.com",
+      "doubleclick.net",
+      "popads.net",
+      "onclickalgo.com",
+      "onclkds.com",
+      "monetag.com",
+      "al5sm.com",
+      "effectivegatecpm.com",
+      "profitablecpmrate.com",
+      "highperformanceformat.com",
+      "clickadu.com",
+      "adcash.com",
+      "galaksion.com",
+      "richads.com",
+      "trafficstars.com",
+      "tsyndicate.com",
+      "a.magsrv.com",
+      "syndication.realsrv.com",
+      "ero-advertising.com",
+      "popunder.net",
+      "bidvertiser.com",
+      "adsrvr.org",
+      "pubfuture.com",
+      "hilltopads.com",
+      "eclick.vn",
+      "admicro.vn",
+      "imasdk.googleapis.com",
+      "cdn.pubfuture-ad.com",
+      "acscdn.com",
+      "js.wpnsrv.com",
+      "magsrv.com",
+      "realsrv.com",
+    ];
+    for (const domain of probed) {
+      expect(std.shouldBlock(domain)).toBe(true);
+    }
+
+    // Hygiene: valid normalized hostnames, zero duplicates, no loopback or major benign platforms
+    const stdSet = new Set(STANDARD_AD_DOMAINS);
+    expect(stdSet.size).toBe(STANDARD_AD_DOMAINS.length);
+    const popSet = new Set(POPUNDER_DOMAINS);
+    expect(popSet.size).toBe(POPUNDER_DOMAINS.length);
+    const strictSet = new Set(STRICT_EXTRA_DOMAINS);
+    expect(strictSet.size).toBe(STRICT_EXTRA_DOMAINS.length);
+    for (const d of [...STANDARD_AD_DOMAINS, ...STRICT_EXTRA_DOMAINS, ...POPUNDER_DOMAINS]) {
+      expect(normalizeDomainRule(d)).toBe(d);
+    }
+    for (const d of POPUNDER_DOMAINS) {
+      expect(stdSet.has(d)).toBe(true);
+    }
+    for (const benign of [
+      "localhost",
+      "127.0.0.1",
+      "google.com",
+      "www.google.com",
+      "accounts.google.com",
+      "youtube.com",
+      "facebook.com",
+      "github.com",
+      "microsoft.com",
+      "cloudflare.com",
+    ]) {
+      expect(std.shouldBlock(benign)).toBe(false);
+    }
+
+    expect(AD_URL_FILTER_PATTERNS.length).toBeGreaterThan(4);
+    expect(AD_URL_FILTER_PATTERNS.some((p) => p === "*/ads/*" || p === "/ads/")).toBe(false);
+    expect(AD_COSMETIC_CSS_SELECTORS.length).toBeGreaterThan(14);
+
+    const stdCss = buildAdCosmeticCss("standard");
+    expect(stdCss).toContain(".adsbygoogle");
+    expect(stdCss).toContain('[id^="div-gpt-ad"]');
+    expect(stdCss).toContain('[id^="google_ads_iframe"]');
+    expect(stdCss).not.toContain('[role="dialog"]');
+    expect(stdCss).not.toContain(".mgbox");
+
+    const strictCss = buildAdCosmeticCss("strict");
+    expect(strictCss).toContain(".mgbox");
+    expect(strictCss).not.toContain('[role="dialog"]');
+  });
+
+  test("updateAdBlock rebuilds nyxium_ext and reports honest hotScope, CNAME fallback skips proxied traffic, Firefox & CloakBrowser keep parity", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nyx-t3-shield-"));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    // 1. updateAdBlock rebuilds dnr_rules.json and returns hotScope + extensionReloadRequired
+    const store = new ProfileStore(path.join(tmpDir, "store.sqlite"));
+    cleanups.push(() => store.close());
+    const p = createNyxiumProfilePreset({
+      id: "hot_sync_01",
+      name: "Hot Sync",
+      os: "windows",
+      adBlockEnabled: true,
+      adBlockLevel: "standard",
+      tlsFragmentEnabled: true,
+    });
+    store.upsertProfile(p, "create");
+    const userDataRoot = path.join(tmpDir, "profiles");
+    const orch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot,
+      spawnBrowser: async () => ({ pid: 9901, stop: async () => undefined }),
+    });
+    cleanups.push(() => orch.stopAll());
+
+    await orch.launchProfile(p.id);
+    const dnrPath = path.join(userDataRoot, p.id, "nyxium_ext", "dnr_rules.json");
+    expect(fs.readFileSync(dnrPath, "utf8")).toContain("doubleclick.net");
+
+    const toggled = orch.updateAdBlock(p.id, { enabled: false, level: "standard" }) as {
+      hotApplied: boolean;
+      hotScope?: string;
+      extensionReloadRequired?: boolean;
+      adBlock: { enabled: boolean };
+    };
+    expect(toggled.hotApplied).toBe(true);
+    expect(toggled.hotScope).toBe("relay_only");
+    expect(toggled.extensionReloadRequired).toBe(true);
+    expect(fs.readFileSync(dnrPath, "utf8")).not.toContain("doubleclick.net");
+
+    // 2. Direct-only CNAME fallback when dohMode === "off"
+    let directCalls = 0;
+    const directAdBlock = new AdBlockFilterState({ enabled: true, level: "standard", cnameUncloakEnabled: true });
+    const directRelay = await startProxyRelay({
+      upstream: "direct",
+      allowPrivateTargetForTesting: true,
+      adBlock: directAdBlock,
+      cnameUncloakEnabled: true,
+      dnsLookup: async () => ["93.184.216.34"],
+      cnameLookup: async () => {
+        directCalls += 1;
+        return ["tracker.doubleclick.net"];
+      },
+    });
+    cleanups.push(() => directRelay.stop());
+    const directResp = await new Promise<string>((resolve) => {
+      const c = net.connect(directRelay.port, "127.0.0.1", () => {
+        c.write("CONNECT metrics.benign.example:443 HTTP/1.1\r\nHost: metrics.benign.example:443\r\n\r\n");
+      });
+      let acc = "";
+      c.on("data", (d) => (acc += d.toString("utf8")));
+      c.on("close", () => resolve(acc));
+    });
+    expect(directCalls).toBe(1);
+    expect(directResp).toContain("403 Forbidden");
+    expect(directResp).toContain("X-Nyxium-Blocked: cname-cloaking");
+
+    // Proxied relay MUST NEVER invoke host-side cnameLookup (DNS leak prevention)
+    const mockUpstream = net.createServer((s) => s.destroy());
+    await new Promise<void>((res) => mockUpstream.listen(0, "127.0.0.1", () => res()));
+    const mockUpPort = (mockUpstream.address() as net.AddressInfo).port;
+    cleanups.push(() => new Promise<void>((res) => mockUpstream.close(() => res())));
+    let proxiedCalls = 0;
+    const proxiedRelay = await startProxyRelay({
+      upstream: { protocol: "socks5", host: "127.0.0.1", port: mockUpPort },
+      allowPrivateTargetForTesting: true,
+      handshakeTimeoutMs: 1000,
+      adBlock: new AdBlockFilterState({ enabled: true, level: "standard", cnameUncloakEnabled: true }),
+      cnameUncloakEnabled: true,
+      cnameLookup: async () => {
+        proxiedCalls += 1;
+        return ["tracker.doubleclick.net"];
+      },
+    });
+    cleanups.push(() => proxiedRelay.stop());
+    await new Promise<void>((resolve) => {
+      const c = net.connect(proxiedRelay.port, "127.0.0.1", () => {
+        c.write("CONNECT metrics.benign.example:443 HTTP/1.1\r\nHost: metrics.benign.example:443\r\n\r\n");
+      });
+      c.on("data", () => c.destroy());
+      c.on("close", () => resolve());
+      c.on("error", () => resolve());
+    });
+    expect(proxiedCalls).toBe(0);
+
+    // Direct relay with adBlock disabled MUST NOT invoke cnameLookup
+    let disabledCalls = 0;
+    const disabledRelay = await startProxyRelay({
+      upstream: "direct",
+      allowPrivateTargetForTesting: true,
+      adBlock: new AdBlockFilterState({ enabled: false, level: "standard", cnameUncloakEnabled: true }),
+      cnameUncloakEnabled: true,
+      dnsLookup: async () => ["93.184.216.34"],
+      cnameLookup: async () => {
+        disabledCalls += 1;
+        return ["tracker.doubleclick.net"];
+      },
+    });
+    cleanups.push(() => disabledRelay.stop());
+    await new Promise<void>((resolve) => {
+      const c = net.connect(disabledRelay.port, "127.0.0.1", () => {
+        c.write("CONNECT metrics.benign.example:443 HTTP/1.1\r\nHost: metrics.benign.example:443\r\n\r\n");
+      });
+      c.on("data", () => c.destroy());
+      c.on("close", () => resolve());
+      c.on("error", () => resolve());
+    });
+    expect(disabledCalls).toBe(0);
+
+    // 3. Firefox user.js writes popup and tracking protection prefs, and resets when native
+    const ffDir = path.join(tmpDir, "ff_profile");
+    const ffProfile = createNyxiumProfilePreset({
+      id: "ff_shield_01",
+      name: "FF Shield",
+      os: "windows",
+      adBlockEnabled: true,
+      adBlockLevel: "strict",
+      stripTrackingParams: true,
+      httpsOnlyMode: true,
+    });
+    ffProfile.policy.popupMode = "block";
+    writeFirefoxUserPrefs(ffDir, ffProfile);
+    const userJs = fs.readFileSync(path.join(ffDir, "user.js"), "utf8");
+    expect(userJs).toContain('user_pref("dom.popup_maximum", 0);');
+    expect(userJs).toContain('user_pref("dom.disable_open_during_load", true);');
+    expect(userJs).toContain('user_pref("dom.popup_allowed_events", "");');
+    expect(userJs).toContain('user_pref("privacy.trackingprotection.enabled", true);');
+    expect(userJs).toContain('user_pref("privacy.trackingprotection.fingerprinting.enabled", true);');
+    expect(userJs).toContain('user_pref("privacy.query_stripping.enabled", true);');
+    expect(userJs).toContain('user_pref("dom.security.https_only_mode", true);');
+
+    ffProfile.policy.popupMode = "native";
+    writeFirefoxUserPrefs(ffDir, ffProfile);
+    const userJsNative = fs.readFileSync(path.join(ffDir, "user.js"), "utf8");
+    expect(userJsNative).toContain('user_pref("dom.popup_maximum", 20);');
+    expect(userJsNative).toContain('user_pref("dom.popup_allowed_events", "change click dblclick');
+
+    // 4. CloakBrowser loads nyxium_ext alongside any extra extensions
+    const fakeStateDir = path.join(tmpDir, "rt_state");
+    const fakeCloakDir = path.join(fakeStateDir, "Engine", "cloakbrowser-146.0.7680.177.5");
+    fs.mkdirSync(fakeCloakDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeCloakDir, process.platform === "win32" ? "chrome.exe" : "chrome"), "", "utf8");
+    if (process.platform !== "win32") fs.chmodSync(path.join(fakeCloakDir, "chrome"), 0o755);
+    const cloakProfile = {
+      ...createNyxiumProfilePreset({
+        id: "cloak_shield_01",
+        name: "Cloak Shield",
+        os: "windows",
+        adBlockEnabled: true,
+      }),
+      browserRuntime: "cloakbrowser" as const,
+    };
+    store.upsertProfile(cloakProfile, "create");
+    let cloakArgs: string[] = [];
+    const cloakOrch = new NyxiumProcessOrchestrator({
+      store,
+      userDataRoot,
+      runtimeStateDir: fakeStateDir,
+      spawnBrowser: async (_exe, args) => {
+        cloakArgs = [...args];
+        return { pid: 9902, stop: async () => undefined };
+      },
+    });
+    cleanups.push(() => cloakOrch.stopAll());
+    await cloakOrch.launchProfile(cloakProfile.id);
+    const expectedCloakExt = path.join(userDataRoot, cloakProfile.id, "nyxium_ext");
+    expect(cloakArgs.find((a) => a.startsWith("--load-extension="))).toContain(expectedCloakExt);
+    expect(fs.existsSync(path.join(expectedCloakExt, "dnr_rules.json"))).toBe(true);
+  });
+
+  test("iOS ShieldFilterEngine mirrors desktop Shield domain and cosmetic lists verbatim", () => {
+    const swiftPath = path.resolve(
+      import.meta.dirname,
+      "..",
+      "..",
+      "ios",
+      "NyxiumApp",
+      "Network",
+      "ShieldFilterEngine.swift"
+    );
+    const swiftSrc = fs.readFileSync(swiftPath, "utf8");
+    const extractSwiftArray = (varName: string): string[] => {
+      const re = new RegExp(`(?:public static let|var|let)\\s+${varName}(?:\\s*:\\s*\\[String\\])?\\s*=\\s*\\[([\\s\\S]*?)\\r?\\n\\s*\\]`);
+      const m = swiftSrc.match(re);
+      if (!m || !m[1]) throw new Error(`Could not locate Swift array ${varName}`);
+      return Array.from(m[1].matchAll(/"((?:\\.|[^"\\])*)"/g)).map((hit) =>
+        (hit[1] ?? "").replace(/\\"/g, '"')
+      );
+    };
+    expect(extractSwiftArray("standardAdDomains")).toEqual([...STANDARD_AD_DOMAINS]);
+    expect(extractSwiftArray("strictExtraDomains")).toEqual([...STRICT_EXTRA_DOMAINS]);
+    expect(extractSwiftArray("selectors")).toEqual([...AD_COSMETIC_CSS_SELECTORS]);
+    for (const sel of AD_COSMETIC_STRICT_CSS_SELECTORS) {
+      expect(swiftSrc).toContain(sel.replace(/"/g, '\\"'));
+    }
   });
 
   test("parseProxyString supports URL and colon formats and rejects invalid/SSRF hosts", () => {

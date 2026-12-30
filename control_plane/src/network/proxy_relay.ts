@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import net from "node:net";
 import tls from "node:tls";
 import type { UpstreamProxy } from "../config/profile_schema";
@@ -22,6 +23,7 @@ export interface ProxyRelayOptions {
   allowPrivateTargetForTesting?: boolean | undefined;
   tlsRejectUnauthorized?: boolean | undefined;
   dnsLookup?: SsrfValidationOptions["dnsLookup"] | undefined;
+  cnameLookup?: ((host: string) => Promise<string[]>) | undefined;
   localAuth?: { username: string; password: string } | undefined;
   adBlock?: AdBlockFilterState | undefined;
   ispBypass?: IspBypassState | undefined;
@@ -652,6 +654,8 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
       }
 
       const useDoh = upstreamCfg === "direct" && Boolean(opts.ispBypass?.isDohEnabled());
+      const cnameUncloakActive =
+        cnameUncloakPolicy ?? opts.adBlock?.isCnameUncloakEnabled() ?? true;
       let dohDetailed: { ips: string[]; cnames: string[] } | undefined;
       if (useDoh && opts.ispBypass && net.isIP(targetHost) === 0) {
         try {
@@ -660,8 +664,6 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
           client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
           return;
         }
-        const cnameUncloakActive =
-          cnameUncloakPolicy ?? opts.adBlock?.isCnameUncloakEnabled() ?? true;
         if (cnameUncloakActive && opts.adBlock) {
           for (const cname of dohDetailed.cnames) {
             if (opts.adBlock.shouldBlock(cname)) {
@@ -676,6 +678,40 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
         if (dohDetailed.ips.length === 0) {
           client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
           return;
+        }
+      } else if (
+        upstreamCfg === "direct" &&
+        cnameUncloakActive &&
+        opts.adBlock?.getSnapshot().enabled &&
+        net.isIP(targetHost) === 0
+      ) {
+        // Direct-only CNAME fallback when DoH is off; never run host DNS lookups when proxied.
+        const resolveCnames = opts.cnameLookup ?? ((h: string) => dns.resolveCname(h));
+        let directCnames: string[] = [];
+        let cnameTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          directCnames = await Promise.race([
+            resolveCnames(targetHost),
+            new Promise<string[]>((resolve) => {
+              cnameTimer = setTimeout(() => resolve([]), Math.min(handshakeTimeoutMs, 3000));
+            }),
+          ]);
+        } catch {
+          directCnames = [];
+        } finally {
+          if (cnameTimer !== undefined) clearTimeout(cnameTimer);
+        }
+        if (clientClosed || client.destroyed) {
+          return;
+        }
+        for (const cname of directCnames) {
+          if (opts.adBlock.shouldBlock(cname)) {
+            cnameBlockedCount += 1;
+            client.end(
+              "HTTP/1.1 403 Forbidden\r\nX-Nyxium-Blocked: cname-cloaking\r\nConnection: close\r\n\r\n"
+            );
+            return;
+          }
         }
       }
 

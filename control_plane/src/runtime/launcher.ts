@@ -242,8 +242,10 @@ export function buildNyxiumLaunchSpec(
     args.push(`--dns-over-https-templates=${dohTemplate}`);
   }
   // Never pass upstream proxy credentials on Chromium CLI; route via local authenticated relay URL.
+  let proxyRelayPort: number | undefined;
   if (opts.proxyRelayUrl !== undefined) {
     const validatedRelayUrl = validateLoopbackRelayUrl(opts.proxyRelayUrl);
+    proxyRelayPort = Number(new URL(validatedRelayUrl).port);
     args.push(`--proxy-server=${validatedRelayUrl}`);
     args.push("--proxy-bypass-list=127.0.0.1;localhost;[::1]");
   }
@@ -257,7 +259,7 @@ export function buildNyxiumLaunchSpec(
   if (opts.closedLoopbackPorts && opts.closedLoopbackPorts.length > 0) {
     const validPorts = opts.closedLoopbackPorts
       .map((p) => Math.trunc(p))
-      .filter((p) => Number.isInteger(p) && p > 0 && p <= 65535);
+      .filter((p) => Number.isInteger(p) && p > 0 && p <= 65535 && p !== proxyRelayPort);
     if (validPorts.length > 0) {
       args.push(`--nyx-closed-loopback-ports=${validPorts.join(",")}`);
       for (const p of validPorts) protectedPortSet.add(p);
@@ -266,6 +268,8 @@ export function buildNyxiumLaunchSpec(
   protectedPortSet.add(opts.ipcPort);
   if (opts.automationPort !== undefined) protectedPortSet.add(opts.automationPort);
   if (opts.cdpPort !== undefined) protectedPortSet.add(opts.cdpPort);
+  // Defense-in-depth: never block the browser's own loopback proxy relay port in port_protect.
+  if (proxyRelayPort !== undefined) protectedPortSet.delete(proxyRelayPort);
   if (opts.extensionDir !== undefined || (opts.extraExtensionDirs && opts.extraExtensionDirs.length > 0)) {
     const extensionDirs: string[] = [];
     if (opts.extensionDir !== undefined) {
