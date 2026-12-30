@@ -1,3 +1,4 @@
+import { detectCountryCodeForTimezone } from "../config/locale_tzdata";
 import { generateSafeProfileId, validateCustomNo } from "../config/profile_id";
 import {
   coerceFiniteNumber,
@@ -222,12 +223,25 @@ export function buildPresetOrMergedProfile(
     return parsed;
   }
 
+  const polObj = asObj(b.policy);
+  const nextProxy = parseOptionalProxy(b.proxy, existing?.proxy, clearPassword, allowPrivate);
   const osRaw = typeof b.os === "string" ? b.os.toLowerCase() : existing?.fingerprint.os ?? "windows";
   const os: OsType = osRaw === "macos" || osRaw === "linux" ? osRaw : "windows";
   const cpuArch: CpuArch | undefined = os === "macos" ? "arm64" : "x64";
   const rawCountry = typeof b.countryCode === "string" ? b.countryCode.trim() : "";
   const hasExplicitCountry = rawCountry.length > 0;
-  const countryCode = hasExplicitCountry ? rawCountry : "US";
+  const hostTimezone = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      return undefined;
+    }
+  })();
+  const defaultCountry =
+    existing === undefined && nextProxy === undefined
+      ? (detectCountryCodeForTimezone(hostTimezone) ?? "US")
+      : "US";
+  const countryCode = hasExplicitCountry ? rawCountry : defaultCountry;
   const noiseRaw =
     typeof b.noiseStrategy === "string" ? b.noiseStrategy : existing?.fingerprint.noiseStrategy;
   const noiseStrategy: NoiseStrategy =
@@ -265,10 +279,11 @@ export function buildPresetOrMergedProfile(
     ...(groupResolved !== undefined ? { group: groupResolved } : {}),
   });
 
-  const polObj = asObj(b.policy);
-  const nextProxy = parseOptionalProxy(b.proxy, existing?.proxy, clearPassword, allowPrivate);
   const webrtcRaw =
-    typeof b.webrtcPolicy === "string" ? b.webrtcPolicy : existing?.fingerprint.webrtcPolicy;
+    typeof b.webrtcPolicy === "string"
+      ? b.webrtcPolicy
+      : existing?.fingerprint.webrtcPolicy ??
+        (nextProxy === undefined ? "default_public_interface_only" : "disable_non_proxied_udp");
   const webrtcPolicy: WebRtcPolicy =
     webrtcRaw === "default_public_interface_only"
       ? "default_public_interface_only"

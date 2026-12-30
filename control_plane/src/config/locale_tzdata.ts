@@ -172,3 +172,16 @@ export function isTimezonePlausibleForCountry(timezoneId: string, countryCode: s
   }
   return entry.validTimezones.includes(timezoneId.trim());
 }
+
+export function detectCountryCodeForTimezone(timezoneId: string | undefined): string | undefined {
+  const tz = typeof timezoneId === "string" ? timezoneId.trim() : "";
+  if (tz.length === 0) return undefined;
+  const low = tz.toLowerCase();
+  for (const [code, entry] of Object.entries(COUNTRY_TABLE)) {
+    if (entry.defaultTimezone.toLowerCase() === low) return code;
+    if (entry.validTimezones.some((candidate) => candidate.toLowerCase() === low)) {
+      return code;
+    }
+  }
+  return undefined;
+}

@@ -19,7 +19,8 @@ export interface RuntimeTelemetry {
   network: RuntimeNetworkTelemetry;
 }
 
-const RTT_BUCKETS = [50, 50, 50, 75, 100, 100, 125, 150, 200] as const;
+// Chromium NetworkQualityEstimator quantizes RTT to multiples of 50ms.
+const RTT_BUCKETS = [50, 50, 50, 50, 100, 100, 150] as const;
 
 function isDiscreteDesktopGpuAnchor(gpuAnchor?: string): boolean {
   if (!gpuAnchor) return false;

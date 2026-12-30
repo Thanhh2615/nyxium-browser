@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import os from "node:os";
 import path from "node:path";
 
+import { detectCountryCodeForTimezone } from "../../control_plane/src/config/locale_tzdata";
 import { CHROMIUM_GPU_ANCHORS } from "../../control_plane/src/fingerprint/real_variation";
 import { GPU_ANCHOR_PROFILES } from "../../control_plane/src/fingerprint/gpu_anchor_profiles";
 import { createNyxiumProfilePreset } from "../../control_plane/src/fingerprint/presets";
@@ -174,7 +175,16 @@ describe("Measured GPU anchors and runtime fingerprint enrichment", () => {
     expect(first.battery.level <= 1).toBe(true);
     expect(first.battery.dischargingTime >= 600).toBe(true);
     expect(first.battery.dischargingTime % 60).toBe(0);
-    expect([50, 75, 100, 125, 150, 200]).toContain(first.network.rtt);
+    expect([50, 100, 150]).toContain(first.network.rtt);
+    for (let i = 0; i < 50; i += 1) {
+      const sample = deriveRuntimeTelemetry(`rtt-spec-seed-${i}`, 1000 + i);
+      expect(sample.network.rtt % 50).toBe(0);
+      expect(sample.network.rtt <= 150).toBe(true);
+    }
+    expect(detectCountryCodeForTimezone("Asia/Ho_Chi_Minh")).toBe("VN");
+    expect(detectCountryCodeForTimezone("Asia/Saigon")).toBe("VN");
+    expect(detectCountryCodeForTimezone("America/New_York")).toBe("US");
+    expect(detectCountryCodeForTimezone("Unknown/Nowhere")).toBeUndefined();
     expect(first.network.downlink >= 1.5).toBe(true);
     expect(first.network.downlink <= 10).toBe(true);
     expect(Math.abs(Math.round(first.network.downlink * 20) - first.network.downlink * 20)).toBeLessThan(1e-9);

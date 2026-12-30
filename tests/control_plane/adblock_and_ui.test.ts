@@ -518,6 +518,22 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
       }),
     });
     expect(createRes.status).toBe(201);
+    expect(ui.store.getProfile("ui_test_01")?.fingerprint.webrtcPolicy).toBe("disable_non_proxied_udp");
+    const directCreateRes = await fetch(`${ui.url}/api/profiles`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: "ui_direct_01",
+        name: "UI Direct Profile",
+        os: "windows",
+      }),
+    });
+    expect(directCreateRes.status).toBe(201);
+    expect(ui.store.getProfile("ui_direct_01")?.fingerprint.webrtcPolicy).toBe(
+      "default_public_interface_only"
+    );
+    await fetch(`${ui.url}/api/profiles/ui_direct_01`, { method: "DELETE", headers: authHeaders });
+
     const listText = await (await fetch(`${ui.url}/api/profiles`, { headers: authHeaders })).text();
     expect(listText).not.toContain("super-secret-ui-password");
     const listData = JSON.parse(listText) as { items: Array<{ id: string; proxy: { hasPassword: boolean; redactedUrl: string } }> };
