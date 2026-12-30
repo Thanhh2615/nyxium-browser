@@ -813,7 +813,12 @@ public final class ProfileSessionCoordinator {
             throw ProfileSessionCoordinatorError.cannotDeleteLastProfile
         }
 
-        let target = profiles.first(where: { $0.id == id }) ?? (try store.getProfile(id: id))
+        let target: NyxiumProfileRecord?
+        if let existing = profiles.first(where: { $0.id == id }) {
+            target = existing
+        } else {
+            target = try store.getProfile(id: id)
+        }
         guard let deletedProfile = target else {
             throw ProfileSessionCoordinatorError.profileNotFound(id)
         }
@@ -828,9 +833,10 @@ public final class ProfileSessionCoordinator {
         // Atomically enqueues deletedProfile.dataStoreUuid into pending_store_deletions before deleting row.
         try store.deleteProfile(id: id)
 
-        let ruleStore = WKContentRuleListStore.default()
-        for identifier in Self.ruleListIdentifiers(forProfileId: id) {
-            try? await ruleStore.removeContentRuleList(forIdentifier: identifier)
+        if let ruleStore = WKContentRuleListStore.default() {
+            for identifier in Self.ruleListIdentifiers(forProfileId: id) {
+                try? await ruleStore.removeContentRuleList(forIdentifier: identifier)
+            }
         }
 
         cachedDataStores.removeValue(forKey: deletedProfile.dataStoreUuid)
@@ -1749,8 +1755,7 @@ public final class ProfileSessionCoordinator {
     }
 
     private func compileCosmeticRuleList(for profile: NyxiumProfileRecord) async -> WKContentRuleList? {
-        let ruleStore = WKContentRuleListStore.default()
-        guard profile.policy.adBlockEnabled else {
+        guard profile.policy.adBlockEnabled, let ruleStore = WKContentRuleListStore.default() else {
             return nil
         }
         let json = activeShield.compileCosmeticRuleListJSON()
@@ -1763,13 +1768,13 @@ public final class ProfileSessionCoordinator {
     }
 
     private func compileCookieConsentRuleList(for profile: NyxiumProfileRecord) async -> WKContentRuleList? {
-        guard profile.policy.blockCookieBanners else {
+        guard profile.policy.blockCookieBanners, let ruleStore = WKContentRuleListStore.default() else {
             return nil
         }
         let json = CookieConsentRules.compileRuleListJSON(enabled: true)
         guard json != "[]" else { return nil }
         let identifier = "nyxium-cookie-consent-\(profile.id)"
-        return try? await WKContentRuleListStore.default().compileContentRuleList(
+        return try? await ruleStore.compileContentRuleList(
             forIdentifier: identifier,
             encodedContentRuleList: json
         )
