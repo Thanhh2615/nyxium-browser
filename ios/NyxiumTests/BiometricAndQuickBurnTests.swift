@@ -156,7 +156,8 @@ final class BiometricAndQuickBurnTests: XCTestCase {
             userDefaults: harness.defaults,
             biometricAuth: MockBiometricAuthenticator(),
             dataStoreCleaner: { dataStore in
-                cleanedStoreIds.withLock { $0.append(dataStore.identifier) }
+                let storeId = dataStore.identifier
+                cleanedStoreIds.withLock { $0.append(storeId) }
             }
         )
 

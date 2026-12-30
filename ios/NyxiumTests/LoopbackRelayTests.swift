@@ -458,7 +458,8 @@ final class LoopbackRelayTests: XCTestCase {
                 while acc.count < expectedLen, let chunk = try? await stream.readNextChunk() {
                     acc.append(chunk)
                 }
-                receivedHello.withLock { $0 = acc }
+                let snapshot = acc
+                receivedHello.withLock { $0 = snapshot }
                 if acc.count >= expectedLen {
                     try? await stream.send(Data("SERVER-ACK".utf8))
                     serverGotAllBox.value.fulfill()
