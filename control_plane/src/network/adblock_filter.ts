@@ -26,6 +26,7 @@ export const POPUNDER_DOMAINS: readonly string[] = [
   "tsyndicate.com",
   "juicyads.com",
   "trafficjunky.net",
+  "trafficjunky.com",
   "trafficstars.com",
   "trafficfactory.biz",
   "adsterra.com",

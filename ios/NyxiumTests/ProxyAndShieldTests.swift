@@ -147,13 +147,14 @@ final class ProxyAndShieldTests: XCTestCase {
     }
 
     func testShieldFilterEngineExactCountsDotBoundaryAndHotToggle() {
-        XCTAssertEqual(ShieldFilterEngine.standardAdDomains.count, 47)
-        XCTAssertEqual(ShieldFilterEngine.strictExtraDomains.count, 22)
+        XCTAssertEqual(ShieldFilterEngine.standardAdDomains.count, 145)
+        XCTAssertEqual(ShieldFilterEngine.strictExtraDomains.count, 37)
 
         let engine = ShieldFilterEngine(enabled: true, level: .standard, customDomains: [])
         XCTAssertTrue(engine.shouldBlock(host: "doubleclick.net"))
         XCTAssertTrue(engine.shouldBlock(host: "ads.doubleclick.net."))
         XCTAssertTrue(engine.shouldBlock(host: "SUB.SCOREcardRESEARCH.COM:443"))
+        XCTAssertTrue(engine.shouldBlock(host: "static.trafficjunky.com"))
         XCTAssertFalse(engine.shouldBlock(host: "notdoubleclick.net"))
         XCTAssertFalse(engine.shouldBlock(host: "hotjar.com"))
 

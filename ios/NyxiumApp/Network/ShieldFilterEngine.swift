@@ -107,6 +107,7 @@ public final class ShieldFilterEngine: @unchecked Sendable {
         "tsyndicate.com",
         "juicyads.com",
         "trafficjunky.net",
+        "trafficjunky.com",
         "trafficstars.com",
         "trafficfactory.biz",
         "adsterra.com",
