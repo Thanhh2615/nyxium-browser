@@ -486,6 +486,33 @@ describe("Nyxium Task 10: Profile ID Optimization, New Identity & Live ISP Bypas
     expect(r1.ips).toEqual(["93.184.216.34"]);
     expect(r2.ips).toEqual(["93.184.216.34"]);
     expect(r3.ips).toEqual(["93.184.216.34"]);
+
+    // ProfileStore.nextCustomNo ignores malformed non-digit customNo prefixes (e.g. "99abc")
+    const malformedDbPath = path.join(tmpDir, "malformed_custom_no.sqlite");
+    const malformedStore = new ProfileStore(malformedDbPath);
+    cleanups.push(() => malformedStore.close());
+    const validP = createNyxiumProfilePreset({
+      id: "valid_no_01",
+      name: "Valid No",
+      os: "windows",
+      customNo: "7",
+    });
+    malformedStore.upsertProfile(validP, "create");
+    const { Database } = await import("bun:sqlite");
+    const rawDb = new Database(malformedDbPath);
+    rawDb
+      .query(
+        "INSERT INTO profiles (id, name, engine_version, json_payload, updated_at, version) VALUES (?1, ?2, ?3, ?4, ?5, 1)"
+      )
+      .run(
+        "bad_no_01",
+        "Bad No",
+        validP.engineVersion,
+        JSON.stringify({ ...validP, id: "bad_no_01", customNo: "99abc" }),
+        new Date().toISOString()
+      );
+    rawDb.close();
+    expect(malformedStore.nextCustomNo()).toBe("8");
   });
 });
 

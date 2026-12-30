@@ -552,6 +552,18 @@ describe("Nyxium Task 9: Ad-Block Shield, Direct Relay & Control Center UI Serve
     expect(ui.store.getProfile("ui_direct_01")?.fingerprint.webrtcPolicy).toBe(
       "default_public_interface_only"
     );
+    // Attaching a proxy to a direct profile via PUT without explicit webrtcPolicy must harden to disable_non_proxied_udp
+    const attachProxyRes = await fetch(`${ui.url}/api/profiles/ui_direct_01`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        proxy: { protocol: "http", host: "127.0.0.1", port: 8080 },
+      }),
+    });
+    expect(attachProxyRes.status).toBe(200);
+    expect(ui.store.getProfile("ui_direct_01")?.fingerprint.webrtcPolicy).toBe(
+      "disable_non_proxied_udp"
+    );
     await fetch(`${ui.url}/api/profiles/ui_direct_01`, { method: "DELETE", headers: authHeaders });
 
     const listText = await (await fetch(`${ui.url}/api/profiles`, { headers: authHeaders })).text();

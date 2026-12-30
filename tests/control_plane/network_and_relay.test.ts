@@ -505,5 +505,22 @@ describe("Nyxium Task 6: SSRF Policy, SOCKS5 Relay, Two-Stage GeoIP", () => {
       c.on("close", () => res(acc));
     });
     expect(dohFailResp).toContain("502 Bad Gateway");
+
+    // 4. Direct DoH outage falling back to a private/loopback IP must still return 403 Forbidden (not 502)
+    const ssrfFallbackRelay = await startProxyRelay({
+      upstream: "direct",
+      ispBypass: failingBypass,
+      dnsLookup: async () => ["127.0.0.1"],
+    });
+    cleanups.push(() => ssrfFallbackRelay.stop());
+    const ssrfFallbackResp = await new Promise<string>((res) => {
+      const c = net.connect(ssrfFallbackRelay.port, "127.0.0.1", () => {
+        c.write("CONNECT rebind.example:443 HTTP/1.1\r\nHost: rebind.example:443\r\n\r\n");
+      });
+      let acc = "";
+      c.on("data", (d) => (acc += d.toString("utf8")));
+      c.on("close", () => res(acc));
+    });
+    expect(ssrfFallbackResp).toContain("403 Forbidden");
   });
 });

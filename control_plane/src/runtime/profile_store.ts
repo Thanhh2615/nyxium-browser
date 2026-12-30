@@ -414,7 +414,7 @@ export class ProfileStore {
   nextCustomNo(): string {
     const row = this.db
       .query(
-        "SELECT MAX(CAST(json_extract(json_payload, '$.customNo') AS INTEGER)) AS max_no FROM profiles WHERE json_extract(json_payload, '$.customNo') GLOB '[0-9]*' AND LENGTH(json_extract(json_payload, '$.customNo')) <= 12"
+        "SELECT MAX(CAST(json_extract(json_payload, '$.customNo') AS INTEGER)) AS max_no FROM profiles WHERE json_type(json_payload, '$.customNo') = 'text' AND LENGTH(json_extract(json_payload, '$.customNo')) BETWEEN 1 AND 12 AND json_extract(json_payload, '$.customNo') NOT GLOB '*[^0-9]*'"
       )
       .get() as { max_no: number | null } | null;
     const maxNo =

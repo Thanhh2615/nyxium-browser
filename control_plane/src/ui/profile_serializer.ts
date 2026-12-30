@@ -280,8 +280,10 @@ export function buildPresetOrMergedProfile(
   const webrtcRaw =
     typeof b.webrtcPolicy === "string"
       ? b.webrtcPolicy
-      : existing?.fingerprint.webrtcPolicy ??
-        (nextProxy === undefined ? "default_public_interface_only" : "disable_non_proxied_udp");
+      : existing?.proxy === undefined && nextProxy !== undefined
+        ? "disable_non_proxied_udp"
+        : existing?.fingerprint.webrtcPolicy ??
+          (nextProxy === undefined ? "default_public_interface_only" : "disable_non_proxied_udp");
   const webrtcPolicy: WebRtcPolicy =
     webrtcRaw === "default_public_interface_only"
       ? "default_public_interface_only"

@@ -782,7 +782,6 @@ export async function startProxyRelay(opts: ProxyRelayOptions): Promise<ProxyRel
         if (clientClosed || client.destroyed) return;
         if (!ssrf.allowed) {
           const isTransientDns =
-            dohFailed ||
             ssrf.reason === "ssrf_dns_lookup_failed" ||
             ssrf.reason === "ssrf_dns_lookup_empty";
           client.end(
